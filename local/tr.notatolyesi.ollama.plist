@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>OLLAMA_HOST</key>
+		<string>127.0.0.1:11435</string>
+		<key>OLLAMA_KEEP_ALIVE</key>
+		<string>5m</string>
+		<key>OLLAMA_NO_CLOUD</key>
+		<string>1</string>
+		<key>OLLAMA_ORIGINS</key>
+		<string>https://feynman-not-atolyesi-selim.selimbayanoglu.chatgpt.site</string>
+	</dict>
+	<key>KeepAlive</key>
+	<true/>
+	<key>Label</key>
+	<string>tr.notatolyesi.ollama</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Applications/Ollama.app/Contents/Resources/ollama</string>
+		<string>serve</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/tmp/not-atolyesi-ollama.log</string>
+	<key>StandardOutPath</key>
+	<string>/tmp/not-atolyesi-ollama.log</string>
+</dict>
+</plist>
