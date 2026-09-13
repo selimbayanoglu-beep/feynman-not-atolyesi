@@ -13,8 +13,30 @@ function save(){return write('state',state).then(()=>status('Kaydedildi · Bu ta
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text)e.textContent=text;return e}
 function button(text,fn,cls=''){const b=el('button',cls,text);b.onclick=fn;return b}
 function picture(src){const img=el('img');img.src=src;img.alt='PDF üzerinde işaretlenen bölüm';return img}
-function question(text){const words=text.trim().split(/\s+/);if(words.length<3)return 'Bu bölümdeki bilgiyi kendi cümlelerinle açıkla.';let best=0;words.forEach((w,i)=>{if(w.length>words[best].length)best=i});words[best]='[…]';return 'Boşluğu tamamla:\n'+words.join(' ')}
-function createCard(id){const n=state.notes.find(n=>n.id===id);if(!n)throw Error('Not bulunamadı');if(state.cards.some(c=>c.noteId===id))return;state.cards.unshift({id:crypto.randomUUID(),noteId:id,q:question(n.text),a:n.text||'İşaretlediğin görseli açıklayarak yanıtla.',image:n.kind==='area'||!n.text?n.image:''});render();save()}
+function buildQA(raw){
+ const text=raw.replace(/([a-zçğıöşü])[-‐]\s*\n\s*([a-zçğıöşü])/giu,'$1$2').replace(/\s+/g,' ').trim();
+ if(!text)return [{q:'Bu görselde ne anlatılıyor? Kendi cümlelerinle açıkla.',a:'Görseldeki ana düşünceyi ve önemli ayrıntıları açıkla.'}];
+ const sentences=(text.match(/[^.!?]+(?:[.!?]+|$)/gu)||[text]).map(s=>s.trim()).filter(Boolean),groups=[];
+ for(const sentence of sentences){
+  const definition=sentence.match(/^([A-ZÇĞİÖŞÜ][^,;:]{1,65})[,：:]\s+(.+)$/u);
+  const subject=definition?.[1]?.trim();let q=null;
+  if(subject&&subject.split(/\s+/).length<=7&&!/^(Ancak|Örneğin|Buna|Bunun|Bu durumda|Başka bir)/u.test(subject)){
+   if(/göre$/u.test(subject))q=subject+' hangi görüş savunuluyor?';
+   else if(/(denir|adlandırılır|tanımlanır|demektir|anlamına gelir|dır[.!]?$|dir[.!]?$|dur[.!]?$|dür[.!]?$|tır[.!]?$|tir[.!]?$)/u.test(sentence))q=subject+' nedir?';
+   else if(/(inceler|araştırır|ele alır|irdeler)/u.test(sentence))q=subject+' hangi konuları inceler?';
+   else if(/(savunur|ileri sürer|öne sürer|iddia eder)/u.test(sentence))q=subject+' hangi görüşü savunur?';
+   else q=subject+' hakkında bu metinde ne açıklanıyor?';
+  }
+  if(q){groups.push({q,a:sentence})}else if(groups.length){groups.at(-1).a+=' '+sentence}else groups.push({q:'Bu bölümde açıklanan temel düşünce nedir?',a:sentence});
+ }
+ return groups;
+}
+function createCard(id){
+ const n=state.notes.find(n=>n.id===id);if(!n)throw Error('Not bulunamadı');if(state.cards.some(c=>c.noteId===id))return;
+ const cards=buildQA(n.text).map((qa,i)=>({id:crypto.randomUUID(),noteId:id,q:qa.q,a:qa.a,image:!n.text?n.image:'',format:'qa',number:i+1}));
+ state.cards.unshift(...cards);render();save().then(()=>status(cards.length+' soru–cevap kartı oluşturuldu. Soruları ve cevapları düzenleyebilirsin.'));
+}
+function migrateClozeCards(){let changed=false;for(const c of state.cards){if(c.q?.startsWith('Boşluğu tamamla:')){c.q=buildQA(c.a||'')[0].q;c.format='qa';changed=true}}if(changed)save()}
 function refreshMarkControls(){$('undoMarks').hidden=!state.markBackup?.length;$('clearMarks').disabled=!currentFile}
 function clearMarks(keys){
  const removed=keys.filter(key=>state.strokes[key]?.length).map(key=>({key,strokes:state.strokes[key]}));if(!removed.length)return 0;
@@ -52,8 +74,8 @@ function recoverNoteLinks(){
  }if(changed){save();render()}
 }
 function render(){ refreshMarkControls();$('noteCount').textContent=state.notes.length;$('cardCount').textContent=state.cards.length;$('notes').replaceChildren();$('cards').replaceChildren();if(!state.notes.length)$('notes').append(el('div','empty','PDF’te çizdiğin bölümler burada birikir.'));if(!state.cards.length)$('cards').append(el('div','empty','Bir notun yanındaki “Karta dönüştür” düğmesine bas.'));
-state.notes.forEach(n=>{const box=el('article','note');box.append(el('div','meta',n.file+' · Sayfa '+n.page),picture(n.image));box.onclick=e=>{if(!e.target.closest('button,textarea'))jumpToNote(n)};const go=box.querySelector('img');go.tabIndex=0;go.setAttribute('role','button');go.setAttribute('aria-label','PDF’te bu bölüme git');go.style.cursor='pointer';go.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();jumpToNote(n)}};const t=el('textarea');t.value=n.text;t.placeholder='İstersen bu görsele bir not ekle.';t.setAttribute('aria-label','Not metni');t.onchange=()=>{n.text=t.value;save()};box.append(t);const actions=el('div','actions');const made=state.cards.some(c=>c.noteId===n.id);const b=button(made?'Kart oluşturuldu':'Karta dönüştür',()=>createCard(n.id),'primary');b.disabled=made;actions.append(b,button('Sil',()=>deleteNote(n),'danger'));box.append(actions);$('notes').append(box)});
-state.cards.forEach(c=>{const box=el('article','card');box.append(el('div','meta','BOŞLUK DOLDURMA / HATIRLAMA'));const q=el('textarea');q.value=c.q;q.setAttribute('aria-label','Kart sorusu');q.onchange=()=>{c.q=q.value;save()};box.append(q);if(c.image)box.append(picture(c.image));const answer=el('div','answer');answer.hidden=true;const a=el('textarea');a.value=c.a;a.setAttribute('aria-label','Kart cevabı');a.onchange=()=>{c.a=a.value;save()};answer.append(a);const actions=el('div','actions');const show=button('Cevabı göster',()=>{answer.hidden=!answer.hidden;show.textContent=answer.hidden?'Cevabı göster':'Cevabı gizle'});actions.append(show,button('Sil',()=>{state.cards=state.cards.filter(x=>x.id!==c.id);render();save()},'danger'));box.append(actions,answer);$('cards').append(box)})}
+state.notes.forEach(n=>{const box=el('article','note');box.append(el('div','meta',n.file+' · Sayfa '+n.page),picture(n.image));box.onclick=e=>{if(!e.target.closest('button,textarea'))jumpToNote(n)};const go=box.querySelector('img');go.tabIndex=0;go.setAttribute('role','button');go.setAttribute('aria-label','PDF’te bu bölüme git');go.style.cursor='pointer';go.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();jumpToNote(n)}};const t=el('textarea');t.value=n.text;t.placeholder='İstersen bu görsele bir not ekle.';t.setAttribute('aria-label','Not metni');t.onchange=()=>{n.text=t.value;save()};box.append(t);const actions=el('div','actions');const made=state.cards.filter(c=>c.noteId===n.id).length;const b=button(made?made+' kart oluşturuldu':'Karta dönüştür',()=>createCard(n.id),'primary');b.disabled=made;actions.append(b,button('Sil',()=>deleteNote(n),'danger'));box.append(actions);$('notes').append(box)});
+state.cards.forEach(c=>{const box=el('article','card');box.append(el('div','meta','SORU–CEVAP'));const q=el('textarea');q.value=c.q;q.setAttribute('aria-label','Kart sorusu');q.onchange=()=>{c.q=q.value;save()};box.append(q);if(c.image)box.append(picture(c.image));const answer=el('div','answer');answer.hidden=true;const a=el('textarea');a.value=c.a;a.setAttribute('aria-label','Kart cevabı');a.onchange=()=>{c.a=a.value;save()};answer.append(a);const actions=el('div','actions');const show=button('Cevabı göster',()=>{answer.hidden=!answer.hidden;show.textContent=answer.hidden?'Cevabı göster':'Cevabı gizle'});actions.append(show,button('Sil',()=>{state.cards=state.cards.filter(x=>x.id!==c.id);render();save()},'danger'));box.append(actions,answer);$('cards').append(box)})}
 async function openPDF(bytes,name){const version=++loadVersion;status('PDF açılıyor…');const pdf=await pdfjsLib.getDocument({data:bytes.slice(0)}).promise;if(version!==loadVersion)return;currentFile=pdf.fingerprints[0];pageResizeObserver.disconnect();$('pages').replaceChildren();pageLayers.clear();for(let number=1;number<=pdf.numPages;number++){if(version!==loadVersion)return;const page=await pdf.getPage(number),vp=page.getViewport({scale:1.5}),paper=el('div','paper'),canvas=el('canvas'),ink=el('canvas','ink');canvas.width=ink.width=Math.ceil(vp.width);canvas.height=ink.height=Math.ceil(vp.height);paper.style.width=vp.width+'px';paper.append(canvas,ink);$('pages').append(paper);await page.render({canvasContext:canvas.getContext('2d'),viewport:vp}).promise;const content=await page.getTextContent();const items=content.items.filter(i=>i.str?.trim()).map(i=>{const t=pdfjsLib.Util.transform(vp.transform,i.transform);return {text:i.str,x:t[4],y:t[5],w:i.width*vp.scale,h:Math.hypot(t[2],t[3])}});await attachDrawing(ink,canvas,items,number,name,currentFile,content,vp)}recoverNoteLinks();refreshMarkControls();status(name+' · '+pdf.numPages+' sayfa · Fosforlu kalemle boyayarak not ekleyebilirsin.')}
 function extractLines(items){
  const rows=[];
@@ -116,5 +138,5 @@ document.addEventListener('mouseup',()=>{
  state.notes.unshift({id:crypto.randomUUID(),sources:segments.map(s=>({key:s.p.key,strokeId:s.strokeId,page:s.p.page,top:s.top})),file:segments[0].p.file,page:segments.length===1?segments[0].p.page:segments[0].p.page+'–'+segments.at(-1).p.page,text:segments.map(s=>s.text).join('\n\n'),kind:'highlight',color:selectionColor,image:combined.toDataURL('image/png')});selection.removeAllRanges();render();save();
 });
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const bytes=await f.arrayBuffer();await openPDF(bytes,f.name);await write('pdf',{bytes,name:f.name})}catch(err){status('PDF açılamadı: '+err.message)}finally{e.target.value=''}};
-(async()=>{try{state=await read('state')||state;render();const pdf=await read('pdf');if(pdf)await openPDF(pdf.bytes,pdf.name)}catch(e){render();status('Kayıtlı veriler açılamadı: '+e.message)}})();
+(async()=>{try{state=await read('state')||state;migrateClozeCards();render();const pdf=await read('pdf');if(pdf)await openPDF(pdf.bytes,pdf.name)}catch(e){render();status('Kayıtlı veriler açılamadı: '+e.message)}})();
 try{document.modelContext?.registerTool({name:'list_notes',description:'Read saved study notes and card counts.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,untrustedContentHint:true},execute:()=>({notes:state.notes.map(({id,text,page,file})=>({id,text,page,file})),cards:state.cards.length})})}catch{}
