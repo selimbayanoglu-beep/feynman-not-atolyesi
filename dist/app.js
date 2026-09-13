@@ -15,7 +15,7 @@ function button(text,fn,cls=''){const b=el('button',cls,text);b.onclick=fn;retur
 function picture(src){const img=el('img');img.src=src;img.alt='PDF üzerinde işaretlenen bölüm';return img}
 function buildQA(raw){
  const text=raw.replace(/([a-zçğıöşü])[-‐]\s*\n\s*([a-zçğıöşü])/giu,'$1$2').replace(/\s+/g,' ').trim();
- if(!text)return [{q:'Bu görselde ne anlatılıyor? Kendi cümlelerinle açıkla.',a:'Görseldeki ana düşünceyi ve önemli ayrıntıları açıkla.'}];
+ if(!text)return [];
  const sentences=(text.match(/[^.!?]+(?:[.!?]+|$)/gu)||[text]).map(s=>s.trim()).filter(Boolean),groups=[];
  for(const sentence of sentences){
   const definition=sentence.match(/^([A-ZÇĞİÖŞÜ][^,;:]{1,65})[,：:]\s+(.+)$/u);
@@ -25,18 +25,19 @@ function buildQA(raw){
    else if(/(denir|adlandırılır|tanımlanır|demektir|anlamına gelir|dır[.!]?$|dir[.!]?$|dur[.!]?$|dür[.!]?$|tır[.!]?$|tir[.!]?$)/u.test(sentence))q=subject+' nedir?';
    else if(/(inceler|araştırır|ele alır|irdeler)/u.test(sentence))q=subject+' hangi konuları inceler?';
    else if(/(savunur|ileri sürer|öne sürer|iddia eder)/u.test(sentence))q=subject+' hangi görüşü savunur?';
-   else q=subject+' hakkında bu metinde ne açıklanıyor?';
+   
   }
-  if(q){groups.push({q,a:sentence})}else if(groups.length){groups.at(-1).a+=' '+sentence}else groups.push({q:'Bu bölümde açıklanan temel düşünce nedir?',a:sentence});
+  if(q){groups.push({q,a:sentence})}else if(groups.length){groups.at(-1).a+=' '+sentence};
  }
- return groups;
+ return groups.filter(c=>!/(bu (bölüm|metin|bağlam|görsel)|yukarıda|aşağıda|söz konusu)/iu.test(c.q));
 }
 function createCard(id){
  const n=state.notes.find(n=>n.id===id);if(!n)throw Error('Not bulunamadı');if(state.cards.some(c=>c.noteId===id))return;
  const cards=buildQA(n.text).map((qa,i)=>({id:crypto.randomUUID(),noteId:id,q:qa.q,a:qa.a,image:!n.text?n.image:'',format:'qa',number:i+1}));
+ if(!cards.length){status('Bu nottan bağımsız bir soru üretilemedi. Otomatik üretim için metni anlayan bir yapay zekâ bağlantısı gerekiyor.');return}
  state.cards.unshift(...cards);render();save().then(()=>status(cards.length+' soru–cevap kartı oluşturuldu. Soruları ve cevapları düzenleyebilirsin.'));
 }
-function migrateClozeCards(){let changed=false;for(const c of state.cards){if(c.q?.startsWith('Boşluğu tamamla:')){c.q=buildQA(c.a||'')[0].q;c.format='qa';changed=true}}if(changed)save()}
+function migrateClozeCards(){let changed=false;for(const c of state.cards){if(c.q?.startsWith('Boşluğu tamamla:')){const replacement=buildQA(c.a||'')[0];if(replacement){c.q=replacement.q;c.format='qa';changed=true}}}if(changed)save()}
 function refreshMarkControls(){$('restoreReset').hidden=!resetBackupAvailable||!!currentFile||state.notes.length>0||state.cards.length>0;$('undoMarks').hidden=!state.markBackup?.length;$('clearMarks').disabled=!currentFile}
 function clearMarks(keys){
  const removed=keys.filter(key=>state.strokes[key]?.length).map(key=>({key,strokes:state.strokes[key]}));if(!removed.length)return 0;
