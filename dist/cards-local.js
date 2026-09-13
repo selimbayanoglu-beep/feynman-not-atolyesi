@@ -24,10 +24,10 @@ Return ONLY a JSON object with a cards array; each item has q, a, sourceIds.`;
   if(!response.ok)throw Error('Yerel model yanıt veremedi ('+response.status+'). Tekrar dene.');
   return response.json();
  }
- async function check(signal=AbortSignal.timeout(6000)){
-  const data=await request('/tags',null,signal),installed=data.models?.find(m=>m.name===model);
-  if(!installed||installed.remote_host||installed.remote_model)throw Error('qwen3.5:4b yerel modeli bulunamadı. Bulut modele geçilmedi.');
-  return model;
+ async function check(signal=AbortSignal.timeout(6000),wanted=model){
+  const data=await request('/tags',null,signal),installed=data.models?.find(m=>m.name===wanted);
+  if(!installed||installed.remote_host||installed.remote_model)throw Error(wanted+' yerel modeli bulunamadı. Bulut modele geçilmedi.');
+  return wanted;
  }
  const sentences=text=>(text.match(/[^.!?]+(?:[.!?]+|$)/gu)||[text]).map(s=>s.trim()).filter(Boolean);
  function validate(data,text){
@@ -63,5 +63,11 @@ Return ONLY a JSON object with a cards array; each item has q, a, sourceIds.`;
    catch(e){if(attempt)throw Error('Modelin ürettiği kartlar kontrolü geçmedi. Not korundu; tekrar deneyebilirsin.');messages.push({role:'assistant',content},{role:'user',content:'Düzelt ve JSON’u yeniden üret: '+e.message+' Her soruda konu adı açık olsun. sourceIds yalnızca verilen kaynak cümle numaralarını içermeli.'})}
   }
  }
- return {generate,check,validate};
+ async function ask(messages,format,signal){
+  const examModel='qwen3.5:4b';await check(signal,examModel);
+  const r=await request('/chat',{model:examModel,messages,stream:false,think:false,format,options:{temperature:0.2,presence_penalty:0,frequency_penalty:0,repeat_penalty:1,num_ctx:16384,num_predict:5000},keep_alive:'5m'},signal);
+  if(r.done_reason==='length')throw Error('Sınav yanıtı tamamlanamadı. Daha az soru ile tekrar dene.');
+  try{return JSON.parse(r.message?.content||'')}catch{throw Error('Modelin sınav yanıtı okunamadı. Tekrar dene.')}
+ }
+ return {generate,check,validate,ask,clean};
 })();

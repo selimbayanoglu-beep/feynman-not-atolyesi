@@ -12,3 +12,9 @@ To stop/uninstall the helper, run `launchctl bootout gui/$(id -u) ~/Library/Laun
 
 Image-only notes are first read by the same local vision model, then converted into standalone cards. Unreadable images produce an actionable error. Source validation uses the extracted text for image-only notes.
 Validation rejects source-dependent questions, cloze cards, duplicates, and references to nonexistent source sentences. It does not guarantee semantic correctness of every model response.
+
+## Exams
+
+`exams.js` uses the installed free local `qwen3.5:4b` model with separate generation and answer-checking passes and neutral repetition penalties. Card generation settings remain unchanged. It adds local multiple-choice exams from an explicit PDF page range or selected text notes. Unit names are labels; the selected source range determines the content. Generated batches and answers are stored separately under `exams-v1` in the existing browser database. Closing the dialog does not interrupt generation; pausing or a connection failure preserves completed batches. Reloading during preparation requires resuming from the exam history.
+
+Each question has five shuffled choices and one answer index, an explanation and source references. Structural validation checks batch size, distinct options, answer index, source references, duplicate stems and source-dependent wording. Difficulty is a requested model target, not a calibrated psychometric score. Local models may still produce factual or distractor errors; the result view exposes source passages for review.
