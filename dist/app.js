@@ -1,6 +1,7 @@
 pdfjsLib.GlobalWorkerOptions.workerSrc='pdf.worker.min.js';
 const $=id=>document.getElementById(id);let state={notes:[],cards:[],strokes:{}},db,currentFile='',loadVersion=0,highlightColor='yellow';
 const pageLayers=new Map();
+const pageResizeObserver=new ResizeObserver(entries=>{for(const {target} of entries){const layer=target.querySelector('.textLayer'),canvas=target.querySelector('canvas');if(layer&&canvas)layer.style.transform=`scale(${canvas.getBoundingClientRect().width/canvas.width})`}});
 const inkColors={yellow:'#ffe34d',green:'#65dc83',red:'#ff737b',blue:'#69adff'};
 document.querySelectorAll('[data-color]').forEach(b=>b.onclick=()=>{highlightColor=b.dataset.color;document.documentElement.style.setProperty('--selection-color',inkColors[highlightColor]+'80');document.querySelectorAll('[data-color]').forEach(x=>x.setAttribute('aria-pressed',x===b))});
 
@@ -17,7 +18,7 @@ function createCard(id){const n=state.notes.find(n=>n.id===id);if(!n)throw Error
 function render(){ $('noteCount').textContent=state.notes.length;$('cardCount').textContent=state.cards.length;$('notes').replaceChildren();$('cards').replaceChildren();if(!state.notes.length)$('notes').append(el('div','empty','PDF’te çizdiğin bölümler burada birikir.'));if(!state.cards.length)$('cards').append(el('div','empty','Bir notun yanındaki “Karta dönüştür” düğmesine bas.'));
 state.notes.forEach(n=>{const box=el('article','note');box.append(el('div','meta',n.file+' · Sayfa '+n.page),picture(n.image));const t=el('textarea');t.value=n.text;t.placeholder='İstersen bu görsele bir not ekle.';t.setAttribute('aria-label','Not metni');t.onchange=()=>{n.text=t.value;save()};box.append(t);const actions=el('div','actions');const made=state.cards.some(c=>c.noteId===n.id);const b=button(made?'Kart oluşturuldu':'Karta dönüştür',()=>createCard(n.id),'primary');b.disabled=made;actions.append(b,button('Sil',()=>{state.notes=state.notes.filter(x=>x.id!==n.id);render();save()},'danger'));box.append(actions);$('notes').append(box)});
 state.cards.forEach(c=>{const box=el('article','card');box.append(el('div','meta','BOŞLUK DOLDURMA / HATIRLAMA'));const q=el('textarea');q.value=c.q;q.setAttribute('aria-label','Kart sorusu');q.onchange=()=>{c.q=q.value;save()};box.append(q);if(c.image)box.append(picture(c.image));const answer=el('div','answer');answer.hidden=true;const a=el('textarea');a.value=c.a;a.setAttribute('aria-label','Kart cevabı');a.onchange=()=>{c.a=a.value;save()};answer.append(a);const actions=el('div','actions');const show=button('Cevabı göster',()=>{answer.hidden=!answer.hidden;show.textContent=answer.hidden?'Cevabı göster':'Cevabı gizle'});actions.append(show,button('Sil',()=>{state.cards=state.cards.filter(x=>x.id!==c.id);render();save()},'danger'));box.append(actions,answer);$('cards').append(box)})}
-async function openPDF(bytes,name){const version=++loadVersion;status('PDF açılıyor…');const pdf=await pdfjsLib.getDocument({data:bytes.slice(0)}).promise;if(version!==loadVersion)return;currentFile=pdf.fingerprints[0];$('pages').replaceChildren();pageLayers.clear();for(let number=1;number<=pdf.numPages;number++){if(version!==loadVersion)return;const page=await pdf.getPage(number),vp=page.getViewport({scale:1.5}),paper=el('div','paper'),canvas=el('canvas'),ink=el('canvas','ink');canvas.width=ink.width=Math.ceil(vp.width);canvas.height=ink.height=Math.ceil(vp.height);paper.style.width=vp.width+'px';paper.append(canvas,ink);$('pages').append(paper);await page.render({canvasContext:canvas.getContext('2d'),viewport:vp}).promise;const content=await page.getTextContent();const items=content.items.filter(i=>i.str?.trim()).map(i=>{const t=pdfjsLib.Util.transform(vp.transform,i.transform);return {text:i.str,x:t[4],y:t[5],w:i.width*vp.scale,h:Math.hypot(t[2],t[3])}});await attachDrawing(ink,canvas,items,number,name,currentFile,content,vp)}status(name+' · '+pdf.numPages+' sayfa · Fosforlu kalemle boyayarak not ekleyebilirsin.')}
+async function openPDF(bytes,name){const version=++loadVersion;status('PDF açılıyor…');const pdf=await pdfjsLib.getDocument({data:bytes.slice(0)}).promise;if(version!==loadVersion)return;currentFile=pdf.fingerprints[0];pageResizeObserver.disconnect();$('pages').replaceChildren();pageLayers.clear();for(let number=1;number<=pdf.numPages;number++){if(version!==loadVersion)return;const page=await pdf.getPage(number),vp=page.getViewport({scale:1.5}),paper=el('div','paper'),canvas=el('canvas'),ink=el('canvas','ink');canvas.width=ink.width=Math.ceil(vp.width);canvas.height=ink.height=Math.ceil(vp.height);paper.style.width=vp.width+'px';paper.append(canvas,ink);$('pages').append(paper);await page.render({canvasContext:canvas.getContext('2d'),viewport:vp}).promise;const content=await page.getTextContent();const items=content.items.filter(i=>i.str?.trim()).map(i=>{const t=pdfjsLib.Util.transform(vp.transform,i.transform);return {text:i.str,x:t[4],y:t[5],w:i.width*vp.scale,h:Math.hypot(t[2],t[3])}});await attachDrawing(ink,canvas,items,number,name,currentFile,content,vp)}status(name+' · '+pdf.numPages+' sayfa · Fosforlu kalemle boyayarak not ekleyebilirsin.')}
 function extractLines(items){
  const rows=[];
  for(const item of [...items].sort((a,b)=>a.y-b.y||a.x-b.x)){
@@ -32,12 +33,28 @@ async function attachDrawing(ink,canvas,items,page,file,fingerprint,content,view
  const redraw=()=>{ctx.clearRect(0,0,ink.width,ink.height);(state.strokes[key]||[]).forEach(draw)};
  redraw();const layer=el('div','textLayer');layer.style.setProperty('--scale-factor',viewport.scale);ink.parentElement.append(layer);
  await pdfjsLib.renderTextLayer({textContentSource:content,container:layer,viewport}).promise;
+ layer.style.width=canvas.width+'px';layer.style.height=canvas.height+'px';layer.style.transform=`scale(${canvas.getBoundingClientRect().width/canvas.width})`;pageResizeObserver.observe(ink.parentElement);
  pageLayers.set(page,{key,layer,canvas,ink,redraw,file,page});
 }
-let selecting=false,selectionColor='yellow',scrollFrame=0,pointerY=0,pointerX=0;
-function autoScroll(){if(!selecting)return;const panel=$('pages'),r=panel.getBoundingClientRect(),margin=42;let speed=0;if(pointerY>r.bottom-margin)speed=Math.min(24,(pointerY-r.bottom+margin)*.6);else if(pointerY<r.top+margin)speed=-Math.min(24,(r.top+margin-pointerY)*.6);if(speed){panel.scrollTop+=speed;const x=Math.max(r.left+2,Math.min(r.right-2,pointerX)),y=Math.max(r.top+2,Math.min(r.bottom-2,pointerY));const hit=document.caretRangeFromPoint?.(x,y);const sel=getSelection();if(hit&&hit.startContainer.parentElement?.closest('.textLayer')&&sel.anchorNode)sel.extend(hit.startContainer,hit.startOffset)}scrollFrame=requestAnimationFrame(autoScroll)}
-$('pages').addEventListener('mousedown',e=>{if(e.button!==0||!e.target.closest('.textLayer'))return;selecting=true;selectionColor=highlightColor;pointerY=e.clientY;pointerX=e.clientX;scrollFrame=requestAnimationFrame(autoScroll)});
-document.addEventListener('mousemove',e=>{pointerY=e.clientY;pointerX=e.clientX});
+let selecting=false,selectionColor='yellow',scrollFrame=0,pointerY=0,pointerX=0,selectionAnchor=null;
+function textPosition(x,y){
+ let best=null,score=Infinity;
+ for(const p of pageLayers.values())for(const span of p.layer.querySelectorAll('span')){
+  const node=span.firstChild;if(!node||node.nodeType!==3||!node.length)continue;
+  const r=span.getBoundingClientRect(),dy=y<r.top?r.top-y:y>r.bottom?y-r.bottom:0,dx=x<r.left?r.left-x:x>r.right?x-r.right:0;
+  const rank=dy*10000+dx;if(rank<score){score=rank;best={node,r}}
+ }
+ if(!best)return null;const {node,r}=best;
+ if(x<=r.left)return {node,offset:0};if(x>=r.right)return {node,offset:node.length};
+ const range=document.createRange();let lo=0,hi=node.length;
+ const caret=n=>{if(!n)return r.left;range.setStart(node,0);range.setEnd(node,n);return range.getBoundingClientRect().right};
+ while(lo<hi){const mid=Math.floor((lo+hi)/2);if(caret(mid)<x)lo=mid+1;else hi=mid}
+ return {node,offset:lo>0&&x-caret(lo-1)<caret(lo)-x?lo-1:lo};
+}
+function extendSelection(){if(!selectionAnchor)return;const p=textPosition(pointerX,pointerY);if(p)getSelection().setBaseAndExtent(selectionAnchor.node,selectionAnchor.offset,p.node,p.offset)}
+function autoScroll(){if(!selecting)return;const panel=$('pages'),r=panel.getBoundingClientRect(),margin=32;let speed=0;if(pointerY>r.bottom-margin)speed=Math.min(16,(pointerY-r.bottom+margin)*.4);else if(pointerY<r.top+margin)speed=-Math.min(16,(r.top+margin-pointerY)*.4);if(speed){panel.scrollTop+=speed;extendSelection()}scrollFrame=requestAnimationFrame(autoScroll)}
+$('pages').addEventListener('mousedown',e=>{if(e.button!==0||!e.target.closest('.textLayer'))return;selectionAnchor=textPosition(e.clientX,e.clientY);if(!selectionAnchor)return;e.preventDefault();selecting=true;selectionColor=highlightColor;pointerY=e.clientY;pointerX=e.clientX;extendSelection();scrollFrame=requestAnimationFrame(autoScroll)});
+document.addEventListener('mousemove',e=>{pointerY=e.clientY;pointerX=e.clientX;if(selecting){e.preventDefault();extendSelection()}});
 window.addEventListener('blur',()=>{selecting=false;cancelAnimationFrame(scrollFrame)});
 document.addEventListener('mouseup',()=>{
  if(!selecting)return;selecting=false;cancelAnimationFrame(scrollFrame);
