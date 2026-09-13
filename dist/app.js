@@ -1,5 +1,5 @@
 pdfjsLib.GlobalWorkerOptions.workerSrc='pdf.worker.min.js';
-const $=id=>document.getElementById(id);let state={notes:[],cards:[],strokes:{}},db,currentFile='',loadVersion=0,highlightColor='yellow';
+const $=id=>document.getElementById(id);let state={notes:[],cards:[],strokes:{}},db,currentFile='',loadVersion=0,highlightColor='yellow',resetBackupAvailable=false;
 const pageLayers=new Map();
 const pageResizeObserver=new ResizeObserver(entries=>{for(const {target} of entries){const layer=target.querySelector('.textLayer'),canvas=target.querySelector('canvas');if(layer&&canvas)layer.style.transform=`scale(${canvas.getBoundingClientRect().width/canvas.width})`}});
 const inkColors={yellow:'#ffe34d',green:'#65dc83',red:'#ff737b',blue:'#69adff'};
@@ -37,7 +37,7 @@ function createCard(id){
  state.cards.unshift(...cards);render();save().then(()=>status(cards.length+' soru–cevap kartı oluşturuldu. Soruları ve cevapları düzenleyebilirsin.'));
 }
 function migrateClozeCards(){let changed=false;for(const c of state.cards){if(c.q?.startsWith('Boşluğu tamamla:')){c.q=buildQA(c.a||'')[0].q;c.format='qa';changed=true}}if(changed)save()}
-function refreshMarkControls(){$('undoMarks').hidden=!state.markBackup?.length;$('clearMarks').disabled=!currentFile}
+function refreshMarkControls(){$('restoreReset').hidden=!resetBackupAvailable||!!currentFile||state.notes.length>0||state.cards.length>0;$('undoMarks').hidden=!state.markBackup?.length;$('clearMarks').disabled=!currentFile}
 function clearMarks(keys){
  const removed=keys.filter(key=>state.strokes[key]?.length).map(key=>({key,strokes:state.strokes[key]}));if(!removed.length)return 0;
  state.markBackup=removed;for(const {key} of removed)state.strokes[key]=[];for(const p of pageLayers.values())p.redraw();getSelection().removeAllRanges();refreshMarkControls();return removed.reduce((n,x)=>n+x.strokes.length,0);
@@ -138,5 +138,13 @@ document.addEventListener('mouseup',()=>{
  state.notes.unshift({id:crypto.randomUUID(),sources:segments.map(s=>({key:s.p.key,strokeId:s.strokeId,page:s.p.page,top:s.top})),file:segments[0].p.file,page:segments.length===1?segments[0].p.page:segments[0].p.page+'–'+segments.at(-1).p.page,text:segments.map(s=>s.text).join('\n\n'),kind:'highlight',color:selectionColor,image:combined.toDataURL('image/png')});selection.removeAllRanges();render();save();
 });
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const bytes=await f.arrayBuffer();await openPDF(bytes,f.name);await write('pdf',{bytes,name:f.name})}catch(err){status('PDF açılamadı: '+err.message)}finally{e.target.value=''}};
-(async()=>{try{state=await read('state')||state;migrateClozeCards();render();const pdf=await read('pdf');if(pdf)await openPDF(pdf.bytes,pdf.name)}catch(e){render();status('Kayıtlı veriler açılamadı: '+e.message)}})();
+async function initializeVersion(){
+ await ready;
+ return new Promise((resolve,reject)=>{const t=db.transaction('data','readwrite'),s=t.objectStore('data');const version=s.get('workspaceVersion');let reset=false;
+ version.onsuccess=()=>{if(version.result==='v10')return;const oldState=s.get('state'),oldPDF=s.get('pdf');oldPDF.onsuccess=()=>{if(oldState.result||oldPDF.result)s.put({state:oldState.result,pdf:oldPDF.result},'resetBackup');s.put({notes:[],cards:[],strokes:{}},'state');s.delete('pdf');s.put('v10','workspaceVersion');reset=true}};
+ t.oncomplete=()=>resolve(reset);t.onerror=()=>reject(t.error);t.onabort=()=>reject(t.error);
+ });
+}
+$('restoreReset').onclick=async()=>{try{const backup=await read('resetBackup');if(!backup)return;await new Promise((resolve,reject)=>{const t=db.transaction('data','readwrite'),s=t.objectStore('data');s.put(backup.state||{notes:[],cards:[],strokes:{}},'state');if(backup.pdf)s.put(backup.pdf,'pdf');s.delete('resetBackup');t.oncomplete=resolve;t.onerror=()=>reject(t.error)});location.reload()}catch(e){status('Geri yükleme başarısız: '+e.message)}};
+(async()=>{try{const reset=await initializeVersion();resetBackupAvailable=!!await read('resetBackup');state=await read('state')||state;migrateClozeCards();render();const pdf=await read('pdf');if(pdf)await openPDF(pdf.bytes,pdf.name);else if(reset)status('v10 · PDF, notlar, kartlar ve işaretler sıfırlandı.')}catch(e){render();status('Kayıtlı veriler açılamadı: '+e.message)}})();
 try{document.modelContext?.registerTool({name:'list_notes',description:'Read saved study notes and card counts.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,untrustedContentHint:true},execute:()=>({notes:state.notes.map(({id,text,page,file})=>({id,text,page,file})),cards:state.cards.length})})}catch{}
