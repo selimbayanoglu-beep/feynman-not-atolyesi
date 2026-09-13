@@ -26,24 +26,44 @@ function extractLines(items){
  return rows.map(r=>r.items.sort((a,b)=>a.x-b.x).map(i=>i.text).join(' ')).join('\n');
 }
 function attachDrawing(ink,canvas,items,page,file,fingerprint){
- const key=fingerprint+':'+page,ctx=ink.getContext('2d');let points=[],color,width;
- function draw(stroke){const legacy=Array.isArray(stroke),line=legacy?stroke:stroke.points;if(!line.length)return;ctx.save();ctx.globalAlpha=legacy?1:.4;ctx.strokeStyle=legacy?'#edaa16':inkColors[stroke.color];ctx.lineWidth=legacy?3:stroke.width;ctx.lineCap='round';ctx.lineJoin='round';ctx.beginPath();line.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.stroke();ctx.restore()}
- function redraw(){ctx.clearRect(0,0,ink.width,ink.height);(state.strokes[key]||[]).forEach(draw);if(points.length)draw({points,color,width})}
+ const key=fingerprint+':'+page,ctx=ink.getContext('2d');let start=null,end=null,color,width,anchor=null;
+ const rows=[];
+ for(const item of [...items].sort((a,b)=>a.y-b.y||a.x-b.x)){
+  let row=rows.find(r=>Math.abs(r.baseline-item.y)<Math.max(3,item.h*.3)&&item.x<=r.right+item.h*3&&item.x+item.w>=r.left-item.h*3);
+  if(!row){row={baseline:item.y,left:item.x,right:item.x+item.w,top:item.y-item.h,bottom:item.y,items:[]};rows.push(row)}
+  row.left=Math.min(row.left,item.x);row.right=Math.max(row.right,item.x+item.w);row.top=Math.min(row.top,item.y-item.h);row.bottom=Math.max(row.bottom,item.y);row.items.push(item);
+ }
+ rows.sort((a,b)=>a.top-b.top||a.left-b.left);
+ function rowAt(p){return rows.filter(r=>p.x>=r.left-8&&p.x<=r.right+8&&p.y>=r.top-3&&p.y<=r.bottom+5).sort((a,b)=>Math.abs(p.y-(a.top+a.bottom)/2)-Math.abs(p.y-(b.top+b.bottom)/2))[0]}
+ function selection(){
+  if(anchor){
+   const target=rowAt(end);const last=target&&Math.abs((target.top+target.bottom-anchor.top-anchor.bottom)/2)>(anchor.bottom-anchor.top)*.8?target:anchor;
+   const top=Math.min(anchor.top,last.top),bottom=Math.max(anchor.bottom,last.bottom);
+   const chosen=rows.filter(r=>r.top>=top-2&&r.bottom<=bottom+2&&r.right>=Math.max(anchor.left,last.left)&&r.left<=Math.min(anchor.right,last.right));
+   return {rects:chosen.map(r=>({x:r.left,y:r.top,w:r.right-r.left,h:r.bottom-r.top})),selected:chosen.flatMap(r=>r.items),color};
+  }
+  return {rects:[{x:Math.min(start.x,end.x),y:Math.max(0,start.y-width/2),w:Math.abs(end.x-start.x),h:Math.min(width,ink.height-start.y+width/2)}],selected:[],color};
+ }
+ function draw(stroke){
+  ctx.save();ctx.globalAlpha=.4;
+  if(stroke.rects){ctx.fillStyle=inkColors[stroke.color];stroke.rects.forEach(r=>ctx.fillRect(r.x,r.y,r.w,r.h))}
+  else{const legacy=Array.isArray(stroke),line=legacy?stroke:stroke.points;if(line?.length){ctx.globalAlpha=legacy?1:.4;ctx.strokeStyle=legacy?'#edaa16':inkColors[stroke.color];ctx.lineWidth=legacy?3:stroke.width;ctx.lineCap='round';ctx.lineJoin='round';ctx.beginPath();line.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.stroke()}}
+  ctx.restore();
+ }
+ function redraw(){ctx.clearRect(0,0,ink.width,ink.height);(state.strokes[key]||[]).forEach(draw);if(start)draw(selection())}
  redraw();
  const position=e=>{const r=ink.getBoundingClientRect();return {x:Math.max(0,Math.min(ink.width,(e.clientX-r.left)*ink.width/r.width)),y:Math.max(0,Math.min(ink.height,(e.clientY-r.top)*ink.height/r.height))}};
- ink.onpointerdown=e=>{if(e.button!==0)return;color=highlightColor;width=18*ink.width/ink.getBoundingClientRect().width;points=[position(e)];ink.setPointerCapture(e.pointerId)};
- ink.onpointermove=e=>{if(!points.length)return;points.push(position(e));redraw()};
- ink.onpointercancel=()=>{points=[];redraw()};
+ ink.onpointerdown=e=>{if(e.button!==0)return;e.preventDefault();color=highlightColor;width=18*ink.width/ink.getBoundingClientRect().width;start=end=position(e);anchor=rowAt(start);ink.setPointerCapture(e.pointerId);redraw()};
+ ink.onpointermove=e=>{if(!start)return;end=position(e);redraw()};
+ ink.onpointercancel=()=>{start=null;redraw()};
  ink.onpointerup=e=>{
-  if(!points.length)return;points.push(position(e));const line=points;points=[];
-  const xs=line.map(p=>p.x),ys=line.map(p=>p.y),minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys);
-  if(maxX-minX<5&&maxY-minY<5){redraw();return}
-  const selected=items.filter(i=>line.some(p=>p.x>=i.x-width/2&&p.x<=i.x+i.w+width/2&&p.y>=i.y-i.h-width/2&&p.y<=i.y+width/2));
-  const text=extractLines(selected);
-  const top=Math.max(0,Math.min(minY-width/2-3,...selected.map(i=>i.y-i.h-5))),bottom=Math.min(canvas.height,Math.max(maxY+width/2+3,...selected.map(i=>i.y+5))),left=Math.max(0,Math.min(minX-width/2-3,...selected.map(i=>i.x-5))),right=Math.min(canvas.width,Math.max(maxX+width/2+3,...selected.map(i=>i.x+i.w+5)));
-  (state.strokes[key]??=[]).push({points:line,color,width});redraw();
-  const crop=document.createElement('canvas');crop.width=Math.max(1,Math.ceil(right-left));crop.height=Math.max(1,Math.ceil(bottom-top));crop.getContext('2d').drawImage(canvas,left,top,right-left,bottom-top,0,0,crop.width,crop.height);
-  crop.getContext('2d').drawImage(ink,left,top,right-left,bottom-top,0,0,crop.width,crop.height);
+  if(!start)return;end=position(e);if(Math.hypot(end.x-start.x,end.y-start.y)<5){start=null;redraw();return}
+  const stroke=selection();start=null;
+  if(!stroke.rects.length||stroke.rects.every(r=>r.w<1)){redraw();return}
+  const text=extractLines(stroke.selected);delete stroke.selected;
+  const top=Math.max(0,Math.min(...stroke.rects.map(r=>r.y))-3),bottom=Math.min(canvas.height,Math.max(...stroke.rects.map(r=>r.y+r.h))+3),left=Math.max(0,Math.min(...stroke.rects.map(r=>r.x))-3),right=Math.min(canvas.width,Math.max(...stroke.rects.map(r=>r.x+r.w))+3);
+  (state.strokes[key]??=[]).push(stroke);redraw();
+  const crop=document.createElement('canvas');crop.width=Math.max(1,Math.ceil(right-left));crop.height=Math.max(1,Math.ceil(bottom-top));crop.getContext('2d').drawImage(canvas,left,top,right-left,bottom-top,0,0,crop.width,crop.height);crop.getContext('2d').drawImage(ink,left,top,right-left,bottom-top,0,0,crop.width,crop.height);
   state.notes.unshift({id:crypto.randomUUID(),file,page,text,kind:'highlight',color,image:crop.toDataURL('image/png')});render();save();
  };
 }
