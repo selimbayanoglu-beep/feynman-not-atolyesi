@@ -1,7 +1,7 @@
 pdfjsLib.GlobalWorkerOptions.workerSrc='pdf.worker.min.js';
-const $=id=>document.getElementById(id);let state={notes:[],cards:[],strokes:{}},db,currentFile='',loadVersion=0,selectionMode='area';
-$('areaMode').onclick=()=>setMode('area');$('lineMode').onclick=()=>setMode('line');
-function setMode(mode){selectionMode=mode;$('areaMode').setAttribute('aria-pressed',mode==='area');$('lineMode').setAttribute('aria-pressed',mode==='line')}
+const $=id=>document.getElementById(id);let state={notes:[],cards:[],strokes:{}},db,currentFile='',loadVersion=0,highlightColor='yellow';
+const inkColors={yellow:'#ffe34d',green:'#65dc83',red:'#ff737b',blue:'#69adff'};
+document.querySelectorAll('[data-color]').forEach(b=>b.onclick=()=>{highlightColor=b.dataset.color;document.querySelectorAll('[data-color]').forEach(x=>x.setAttribute('aria-pressed',x===b))});
 
 const status=t=>$('status').textContent=t;
 const ready=new Promise((resolve,reject)=>{const r=indexedDB.open('feynman-notes-v1',1);r.onupgradeneeded=()=>r.result.createObjectStore('data');r.onsuccess=()=>{db=r.result;resolve()};r.onerror=()=>reject(r.error)});
@@ -16,7 +16,7 @@ function createCard(id){const n=state.notes.find(n=>n.id===id);if(!n)throw Error
 function render(){ $('noteCount').textContent=state.notes.length;$('cardCount').textContent=state.cards.length;$('notes').replaceChildren();$('cards').replaceChildren();if(!state.notes.length)$('notes').append(el('div','empty','PDF’te çizdiğin bölümler burada birikir.'));if(!state.cards.length)$('cards').append(el('div','empty','Bir notun yanındaki “Karta dönüştür” düğmesine bas.'));
 state.notes.forEach(n=>{const box=el('article','note');box.append(el('div','meta',n.file+' · Sayfa '+n.page),picture(n.image));const t=el('textarea');t.value=n.text;t.placeholder='İstersen bu görsele bir not ekle.';t.setAttribute('aria-label','Not metni');t.onchange=()=>{n.text=t.value;save()};box.append(t);const actions=el('div','actions');const made=state.cards.some(c=>c.noteId===n.id);const b=button(made?'Kart oluşturuldu':'Karta dönüştür',()=>createCard(n.id),'primary');b.disabled=made;actions.append(b,button('Sil',()=>{state.notes=state.notes.filter(x=>x.id!==n.id);render();save()},'danger'));box.append(actions);$('notes').append(box)});
 state.cards.forEach(c=>{const box=el('article','card');box.append(el('div','meta','BOŞLUK DOLDURMA / HATIRLAMA'));const q=el('textarea');q.value=c.q;q.setAttribute('aria-label','Kart sorusu');q.onchange=()=>{c.q=q.value;save()};box.append(q);if(c.image)box.append(picture(c.image));const answer=el('div','answer');answer.hidden=true;const a=el('textarea');a.value=c.a;a.setAttribute('aria-label','Kart cevabı');a.onchange=()=>{c.a=a.value;save()};answer.append(a);const actions=el('div','actions');const show=button('Cevabı göster',()=>{answer.hidden=!answer.hidden;show.textContent=answer.hidden?'Cevabı göster':'Cevabı gizle'});actions.append(show,button('Sil',()=>{state.cards=state.cards.filter(x=>x.id!==c.id);render();save()},'danger'));box.append(actions,answer);$('cards').append(box)})}
-async function openPDF(bytes,name){const version=++loadVersion;status('PDF açılıyor…');const pdf=await pdfjsLib.getDocument({data:bytes.slice(0)}).promise;if(version!==loadVersion)return;currentFile=pdf.fingerprints[0];$('pages').replaceChildren();for(let number=1;number<=pdf.numPages;number++){if(version!==loadVersion)return;const page=await pdf.getPage(number),vp=page.getViewport({scale:1.5}),paper=el('div','paper'),canvas=el('canvas'),ink=el('canvas','ink');canvas.width=ink.width=Math.ceil(vp.width);canvas.height=ink.height=Math.ceil(vp.height);paper.style.width=vp.width+'px';paper.append(canvas,ink);$('pages').append(paper);await page.render({canvasContext:canvas.getContext('2d'),viewport:vp}).promise;const content=await page.getTextContent();const items=content.items.filter(i=>i.str?.trim()).map(i=>{const t=pdfjsLib.Util.transform(vp.transform,i.transform);return {text:i.str,x:t[4],y:t[5],w:i.width*vp.scale,h:Math.hypot(t[2],t[3])}});attachDrawing(ink,canvas,items,number,name,currentFile)}status(name+' · '+pdf.numPages+' sayfa · Alan seçerek veya altını çizerek not ekleyebilirsin.')}
+async function openPDF(bytes,name){const version=++loadVersion;status('PDF açılıyor…');const pdf=await pdfjsLib.getDocument({data:bytes.slice(0)}).promise;if(version!==loadVersion)return;currentFile=pdf.fingerprints[0];$('pages').replaceChildren();for(let number=1;number<=pdf.numPages;number++){if(version!==loadVersion)return;const page=await pdf.getPage(number),vp=page.getViewport({scale:1.5}),paper=el('div','paper'),canvas=el('canvas'),ink=el('canvas','ink');canvas.width=ink.width=Math.ceil(vp.width);canvas.height=ink.height=Math.ceil(vp.height);paper.style.width=vp.width+'px';paper.append(canvas,ink);$('pages').append(paper);await page.render({canvasContext:canvas.getContext('2d'),viewport:vp}).promise;const content=await page.getTextContent();const items=content.items.filter(i=>i.str?.trim()).map(i=>{const t=pdfjsLib.Util.transform(vp.transform,i.transform);return {text:i.str,x:t[4],y:t[5],w:i.width*vp.scale,h:Math.hypot(t[2],t[3])}});attachDrawing(ink,canvas,items,number,name,currentFile)}status(name+' · '+pdf.numPages+' sayfa · Fosforlu kalemle boyayarak not ekleyebilirsin.')}
 function extractLines(items){
  const rows=[];
  for(const item of [...items].sort((a,b)=>a.y-b.y||a.x-b.x)){
@@ -26,25 +26,25 @@ function extractLines(items){
  return rows.map(r=>r.items.sort((a,b)=>a.x-b.x).map(i=>i.text).join(' ')).join('\n');
 }
 function attachDrawing(ink,canvas,items,page,file,fingerprint){
- const key=fingerprint+':'+page,ctx=ink.getContext('2d');let points=[],mode;
- function draw(line){if(!line.length)return;ctx.strokeStyle='#edaa16';ctx.lineWidth=3;ctx.lineCap='round';ctx.lineJoin='round';ctx.beginPath();line.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.stroke()}
- function redraw(){ctx.clearRect(0,0,ink.width,ink.height);(state.strokes[key]||[]).forEach(draw)}
+ const key=fingerprint+':'+page,ctx=ink.getContext('2d');let points=[],color,width;
+ function draw(stroke){const legacy=Array.isArray(stroke),line=legacy?stroke:stroke.points;if(!line.length)return;ctx.save();ctx.globalAlpha=legacy?1:.4;ctx.strokeStyle=legacy?'#edaa16':inkColors[stroke.color];ctx.lineWidth=legacy?3:stroke.width;ctx.lineCap='round';ctx.lineJoin='round';ctx.beginPath();line.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.stroke();ctx.restore()}
+ function redraw(){ctx.clearRect(0,0,ink.width,ink.height);(state.strokes[key]||[]).forEach(draw);if(points.length)draw({points,color,width})}
  redraw();
  const position=e=>{const r=ink.getBoundingClientRect();return {x:Math.max(0,Math.min(ink.width,(e.clientX-r.left)*ink.width/r.width)),y:Math.max(0,Math.min(ink.height,(e.clientY-r.top)*ink.height/r.height))}};
- ink.onpointerdown=e=>{if(e.button!==0)return;mode=selectionMode;points=[position(e)];ink.setPointerCapture(e.pointerId)};
- ink.onpointermove=e=>{if(!points.length)return;const p=position(e);if(mode==='line'){points.push(p);draw(points.slice(-2))}else{redraw();ctx.fillStyle='#2855dc20';ctx.strokeStyle='#2855dc';ctx.lineWidth=2;ctx.fillRect(points[0].x,points[0].y,p.x-points[0].x,p.y-points[0].y);ctx.strokeRect(points[0].x,points[0].y,p.x-points[0].x,p.y-points[0].y)}};
+ ink.onpointerdown=e=>{if(e.button!==0)return;color=highlightColor;width=18*ink.width/ink.getBoundingClientRect().width;points=[position(e)];ink.setPointerCapture(e.pointerId)};
+ ink.onpointermove=e=>{if(!points.length)return;points.push(position(e));redraw()};
  ink.onpointercancel=()=>{points=[];redraw()};
  ink.onpointerup=e=>{
   if(!points.length)return;points.push(position(e));const line=points;points=[];
   const xs=line.map(p=>p.x),ys=line.map(p=>p.y),minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys);
-  if(mode==='area'?(maxX-minX<5||maxY-minY<5):(maxX-minX<5&&maxY-minY<5)){redraw();return}
-  const selected=items.filter(i=>mode==='area'?i.x<maxX&&i.x+i.w>minX&&i.y>minY&&i.y-i.h<maxY:line.some(p=>p.x>=i.x-8&&p.x<=i.x+i.w+8&&p.y>=i.y-i.h-3&&p.y<=i.y+Math.max(15,i.h*.65)));
+  if(maxX-minX<5&&maxY-minY<5){redraw();return}
+  const selected=items.filter(i=>line.some(p=>p.x>=i.x-width/2&&p.x<=i.x+i.w+width/2&&p.y>=i.y-i.h-width/2&&p.y<=i.y+width/2));
   const text=extractLines(selected);
-  const top=mode==='area'?minY:Math.max(0,Math.min(minY-30,...selected.map(i=>i.y-i.h-5))),bottom=mode==='area'?maxY:Math.min(canvas.height,Math.max(maxY+12,...selected.map(i=>i.y+12))),left=mode==='area'?minX:Math.max(0,Math.min(minX-10,...selected.map(i=>i.x-5))),right=mode==='area'?maxX:Math.min(canvas.width,Math.max(maxX+10,...selected.map(i=>i.x+i.w+5)));
-  if(mode==='line')(state.strokes[key]??=[]).push(line);redraw();
+  const top=Math.max(0,Math.min(minY-width/2-3,...selected.map(i=>i.y-i.h-5))),bottom=Math.min(canvas.height,Math.max(maxY+width/2+3,...selected.map(i=>i.y+5))),left=Math.max(0,Math.min(minX-width/2-3,...selected.map(i=>i.x-5))),right=Math.min(canvas.width,Math.max(maxX+width/2+3,...selected.map(i=>i.x+i.w+5)));
+  (state.strokes[key]??=[]).push({points:line,color,width});redraw();
   const crop=document.createElement('canvas');crop.width=Math.max(1,Math.ceil(right-left));crop.height=Math.max(1,Math.ceil(bottom-top));crop.getContext('2d').drawImage(canvas,left,top,right-left,bottom-top,0,0,crop.width,crop.height);
-  if(mode==='line')crop.getContext('2d').drawImage(ink,left,top,right-left,bottom-top,0,0,crop.width,crop.height);
-  state.notes.unshift({id:crypto.randomUUID(),file,page,text,kind:mode,image:crop.toDataURL('image/png')});render();save();
+  crop.getContext('2d').drawImage(ink,left,top,right-left,bottom-top,0,0,crop.width,crop.height);
+  state.notes.unshift({id:crypto.randomUUID(),file,page,text,kind:'highlight',color,image:crop.toDataURL('image/png')});render();save();
  };
 }
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const bytes=await f.arrayBuffer();await openPDF(bytes,f.name);await write('pdf',{bytes,name:f.name})}catch(err){status('PDF açılamadı: '+err.message)}finally{e.target.value=''}};
