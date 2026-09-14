@@ -48,7 +48,7 @@ window.ExamEngine=(()=>{
    }catch(e){if(attempt)throw e;messages.push({role:'assistant',content:JSON.stringify(result)},{role:'user',content:'Şu hatayı düzelt ve bütün soruları yeniden üret: '+e.message})}
   }
  }
- function score(exam){const correct=exam.questions.filter((q,i)=>exam.answers[i]===q.correct).length,blank=exam.questions.filter((_,i)=>!Number.isInteger(exam.answers[i])).length;return {correct,blank,wrong:exam.questions.length-correct-blank,percent:Math.round(correct/exam.questions.length*100)}}
+ function score(exam){const total=exam.questions.length,correct=exam.questions.filter((q,i)=>exam.answers[i]===q.correct).length,blank=exam.questions.filter((_,i)=>!Number.isInteger(exam.answers[i])).length,wrong=total-correct-blank,net=correct-wrong/4,points=total?Math.max(0,net*100/total):0;return {correct,blank,wrong,net,points,total}}
  return {plan,validate,batch,score};
 })();
 window.Exams=(()=>{
@@ -107,7 +107,8 @@ window.Exams=(()=>{
  }
  function show(exam){active=exam;title.textContent=exam.title;body.replaceChildren();body.append(el('p','hint',exam.scope+' · '+new Date(exam.created).toLocaleDateString('tr-TR')));
   if(exam.status==='draft'||exam.status==='building'){body.append(el('p',null,exam.questions.length+' / '+exam.target+' soru hazır.'),el('p','exam-error',exam.error||'Hazırlık yarım kaldı.'),button('Hazırlamaya devam et',()=>run(exam),'primary'),button('Diğer sınavlar',setup),button('Kaynağı sohbet için indir',()=>{const unique=[...new Map(exam.jobs.flatMap(j=>j.units).map(u=>[u.label+'|'+u.text,u])).values()];downloadRequest(unique,exam.target,'mixed',exam.title,exam.scope)}),importControl());return}
-  const finished=exam.status==='finished';if(finished){const s=ExamEngine.score(exam);body.append(el('p','exam-summary',s.correct+' doğru · '+s.wrong+' yanlış · '+s.blank+' boş · %'+s.percent))}
+  const rule=el('p','hint','Anadolu AÖF: 4 yanlış 1 doğruyu götürür. Boşlar puanı düşürmez. Net = doğru − yanlış / 4; puan = net × 100 / soru sayısı (en az 0). Bu sonuç tek sınav puanıdır; ders başarı notu veya harf notu değildir. ');const link=el('a',null,'Resmî puanlama esasları');link.href='https://www.anadolu.edu.tr/uploads/anadolu/ckfinder/aof/files/Senato%20Karari%20O%CC%88DS%20%281%29.pdf';link.target='_blank';link.rel='noopener noreferrer';rule.append(link);body.append(rule);
+  const finished=exam.status==='finished';if(finished){const s=ExamEngine.score(exam);body.append(el('p','exam-summary',s.correct+' doğru · '+s.wrong+' yanlış · '+s.blank+' boş'),el('p','exam-summary',s.net.toLocaleString('tr-TR',{maximumFractionDigits:2})+' net · '+s.points.toLocaleString('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:2})+' / 100 puan'))}
   else body.append(el('p','hint','Cevapların otomatik kaydedilir. Sonuçları görmek için sınavı bitir.'));
   const answerStatus=el('p','hint');const update=()=>answerStatus.textContent=Object.keys(exam.answers).length+' / '+exam.questions.length+' soru yanıtlandı.';update();body.append(answerStatus);
   exam.questions.forEach((q,i)=>{const card=el('fieldset','exam-question');card.append(el('legend',null,(i+1)+'. '+q.q),el('div','meta',q.difficulty));q.options.forEach((option,j)=>{const c=input('radio',String(j));c.name='exam-'+exam.id+'-'+i;c.checked=exam.answers[i]===j;c.disabled=finished;const l=el('label','exam-option');l.append(c,document.createTextNode('ABCDE'[j]+') '+option));c.onchange=async()=>{exam.answers[i]=j;update();try{await persist()}catch{notice('Cevabın kaydedilemedi. Tarayıcı depolamasını kontrol et.')}};card.append(l)});
