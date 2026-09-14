@@ -27,19 +27,26 @@ async function createCard(id){
  finally{activeGeneration=false;generating.delete(id);render();$('localStatus').textContent=message;status(message)}
 }
 $('checkLocal').onclick=async()=>{const b=$('checkLocal');b.disabled=true;$('localStatus').textContent='Yerel bağlantı kontrol ediliyor…';try{await LocalCards.check();$('localStatus').textContent='Yerel model hazır · API ücreti yok.'}catch(e){$('localStatus').textContent=e.message}finally{b.disabled=false}};
-function refreshMarkControls(){$('restoreReset').hidden=!resetBackupAvailable||!!currentFile||state.notes.length>0||state.cards.length>0;$('undoMarks').hidden=!state.markBackup?.length;$('clearMarks').disabled=!currentFile}
-function clearMarks(keys){
- const removed=keys.filter(key=>state.strokes[key]?.length).map(key=>({key,strokes:state.strokes[key]}));if(!removed.length)return 0;
- state.markBackup=removed;for(const {key} of removed)state.strokes[key]=[];for(const p of pageLayers.values())p.redraw();getSelection().removeAllRanges();refreshMarkControls();return removed.reduce((n,x)=>n+x.strokes.length,0);
+function refreshMarkControls(){$('restoreReset').hidden=!resetBackupAvailable||!!currentFile||state.notes.length>0||state.cards.length>0;$('undoMarks').hidden=!(state.linkedDeletion||state.markBackup?.length);$('clearMarks').disabled=!currentFile}
+async function deleteLinked(noteIds,keys=[],cardIds=[]){
+ const ids=new Set(noteIds),allKeys=new Set(keys),explicitCards=new Set(cardIds);
+ const notes=state.notes.filter(n=>ids.has(n.id)),cards=state.cards.filter(c=>ids.has(c.noteId)||explicitCards.has(c.id)),strokes=[];
+ const refs=new Map();for(const n of notes)for(const r of n.sources||[]){if(!refs.has(r.key))refs.set(r.key,new Set());refs.get(r.key).add(r.strokeId)}
+ for(const key of new Set([...allKeys,...refs.keys()])){const removed=(state.strokes[key]||[]).filter(s=>allKeys.has(key)||refs.get(key)?.has(s.id));if(removed.length){strokes.push({key,strokes:removed});state.strokes[key]=(state.strokes[key]||[]).filter(s=>!removed.includes(s))}}
+ if(!notes.length&&!cards.length&&!strokes.length){status('Silinecek bağlı kayıt yok.');return}
+ state.linkedDeletion={notes,cards,strokes};delete state.markBackup;
+ state.notes=state.notes.filter(n=>!ids.has(n.id));state.cards=state.cards.filter(c=>!cards.includes(c));
+ for(const p of pageLayers.values())p.redraw();getSelection().removeAllRanges();render();await save();status(`${notes.length} not, ${cards.length} kart ve bağlı PDF işaretleri silindi. “Silmeyi geri al” ile geri getirebilirsin.`);
 }
-$('clearMarks').onclick=async()=>{if(!currentFile)return;const n=clearMarks(Object.keys(state.strokes).filter(k=>k.startsWith(currentFile+':')));await save();status(n+' PDF işareti temizlendi. Notlar ve kartlar korundu.')};
-$('undoMarks').onclick=async()=>{for(const {key,strokes} of state.markBackup||[])state.strokes[key]=[...strokes,...state.strokes[key]||[]];delete state.markBackup;for(const p of pageLayers.values())p.redraw();refreshMarkControls();await save();status('PDF işaretleri geri yüklendi.')};
-function deleteNote(n){
- for(const source of n.sources||[]){state.strokes[source.key]=(state.strokes[source.key]||[]).filter(s=>s.id!==source.strokeId);for(const p of pageLayers.values())if(p.key===source.key)p.redraw()}
- state.notes=state.notes.filter(x=>x.id!==n.id);
- if(!state.notes.some(x=>x.file===n.file)){const keys=new Set((n.sources||[]).map(s=>s.key));for(const p of pageLayers.values())if(p.file===n.file)keys.add(p.key);clearMarks([...keys])}
- render();save();
-}
+$('clearMarks').onclick=async()=>{if(!currentFile)return;const file=[...pageLayers.values()][0]?.file;const ids=state.notes.filter(n=>n.sources?.length?n.sources.some(r=>r.key.startsWith(currentFile+':')):n.file===file).map(n=>n.id);await deleteLinked(ids,Object.keys(state.strokes).filter(k=>k.startsWith(currentFile+':')))};
+$('undoMarks').onclick=async()=>{
+ const b=state.linkedDeletion;
+ if(b){for(const n of b.notes)if(!state.notes.some(x=>x.id===n.id))state.notes.push(n);for(const c of b.cards)if(!state.cards.some(x=>x.id===c.id))state.cards.push(c)}
+ for(const {key,strokes} of b?.strokes||state.markBackup||[]){const current=state.strokes[key]||[];state.strokes[key]=[...strokes.filter(s=>!s.id||!current.some(x=>x.id===s.id)),...current]}
+ delete state.linkedDeletion;delete state.markBackup;for(const p of pageLayers.values())p.redraw();render();await save();status('Silinen notlar, kartlar ve PDF işaretleri geri yüklendi.');
+};
+function deleteNote(n){return deleteLinked([n.id])}
+function deleteCard(c){return deleteLinked(c.noteId?[c.noteId]:[],[],[c.id])}
 function jumpToNote(n){
  const source=n.sources?.[0];const p=source?[...pageLayers.values()].find(p=>p.key===source.key):null;
  if(!p){status(source?'Bu notun PDF’ini yeniden yükle.':'Bu eski notun PDF bağlantısı henüz bulunamadı.');return}
@@ -65,7 +72,7 @@ function recoverNoteLinks(){
 }
 function render(){ refreshMarkControls();$('noteCount').textContent=state.notes.length;$('cardCount').textContent=state.cards.length;$('notes').replaceChildren();$('cards').replaceChildren();if(!state.notes.length)$('notes').append(el('div','empty','PDF’te çizdiğin bölümler burada birikir.'));if(!state.cards.length)$('cards').append(el('div','empty','Bir notun yanındaki “Karta dönüştür” düğmesine bas.'));
 state.notes.forEach(n=>{const box=el('article','note');box.append(el('div','meta',n.file+' · Sayfa '+n.page),picture(n.image));box.onclick=e=>{if(!e.target.closest('button,textarea'))jumpToNote(n)};const go=box.querySelector('img');go.tabIndex=0;go.setAttribute('role','button');go.setAttribute('aria-label','PDF’te bu bölüme git');go.style.cursor='pointer';go.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();jumpToNote(n)}};const t=el('textarea');t.value=n.text;t.disabled=generating.has(n.id);t.placeholder='İstersen bu görsele bir not ekle.';t.setAttribute('aria-label','Not metni');t.onchange=()=>{n.text=t.value;save()};box.append(t);const actions=el('div','actions');const made=state.cards.filter(c=>c.noteId===n.id).length;const b=button(generating.has(n.id)?'Kartlar hazırlanıyor…':made?made+' kart oluşturuldu':'Karta dönüştür',()=>createCard(n.id),'primary');b.disabled=!!made||activeGeneration;actions.append(b,button('Sil',()=>deleteNote(n),'danger'));box.append(actions);$('notes').append(box)});
-state.cards.forEach(c=>{const box=el('article','card');box.append(el('div','meta','SORU–CEVAP'));const q=el('textarea');q.value=c.q;q.setAttribute('aria-label','Kart sorusu');q.onchange=()=>{c.q=q.value;save()};box.append(q);if(c.image)box.append(picture(c.image));const answer=el('div','answer');answer.hidden=true;const a=el('textarea');a.value=c.a;a.setAttribute('aria-label','Kart cevabı');a.onchange=()=>{c.a=a.value;save()};answer.append(a);const actions=el('div','actions');const show=button('Cevabı göster',()=>{answer.hidden=!answer.hidden;show.textContent=answer.hidden?'Cevabı göster':'Cevabı gizle'});actions.append(show,button('Sil',()=>{state.cards=state.cards.filter(x=>x.id!==c.id);render();save()},'danger'));box.append(actions,answer);$('cards').append(box)})}
+state.cards.forEach(c=>{const box=el('article','card');box.append(el('div','meta','SORU–CEVAP'));const q=el('textarea');q.value=c.q;q.setAttribute('aria-label','Kart sorusu');q.onchange=()=>{c.q=q.value;save()};box.append(q);if(c.image)box.append(picture(c.image));const answer=el('div','answer');answer.hidden=true;const a=el('textarea');a.value=c.a;a.setAttribute('aria-label','Kart cevabı');a.onchange=()=>{c.a=a.value;save()};answer.append(a);const actions=el('div','actions');const show=button('Cevabı göster',()=>{answer.hidden=!answer.hidden;show.textContent=answer.hidden?'Cevabı göster':'Cevabı gizle'});actions.append(show,button('Sil',()=>deleteCard(c),'danger'));box.append(actions,answer);$('cards').append(box)})}
 async function openPDF(bytes,name){const version=++loadVersion;status('PDF açılıyor…');const pdf=await pdfjsLib.getDocument({data:bytes.slice(0)}).promise;if(version!==loadVersion)return;pdfPageCount=pdf.numPages;currentFile=pdf.fingerprints[0];pageResizeObserver.disconnect();$('pages').replaceChildren();pageLayers.clear();for(let number=1;number<=pdf.numPages;number++){if(version!==loadVersion)return;const page=await pdf.getPage(number),vp=page.getViewport({scale:1.5}),paper=el('div','paper'),canvas=el('canvas'),ink=el('canvas','ink');canvas.width=ink.width=Math.ceil(vp.width);canvas.height=ink.height=Math.ceil(vp.height);paper.style.width=vp.width+'px';paper.append(canvas,ink,el('div','pdf-page-number','PDF sayfa '+number));$('pages').append(paper);await page.render({canvasContext:canvas.getContext('2d'),viewport:vp}).promise;const content=await page.getTextContent();const items=content.items.filter(i=>i.str?.trim()).map(i=>{const t=pdfjsLib.Util.transform(vp.transform,i.transform);return {text:i.str,x:t[4],y:t[5],w:i.width*vp.scale,h:Math.hypot(t[2],t[3])}});await attachDrawing(ink,canvas,items,number,name,currentFile,content,vp)}recoverNoteLinks();refreshMarkControls();status(name+' · '+pdf.numPages+' sayfa · Fosforlu kalemle boyayarak not ekleyebilirsin.')}
 function extractLines(items){
  const rows=[];
