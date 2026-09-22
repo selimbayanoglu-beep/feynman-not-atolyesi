@@ -29,9 +29,9 @@ sourceIds cevabı destekleyen kaynak cümle numaralarıdır. Uygun bilgi yoksa c
   const seen=new Set();
   return data.cards.map(c=>{
    if(!c||['q','a'].some(k=>typeof c[k]!=='string'||!c[k].trim()))throw Error('Soru, cevap veya dayanak eksik.');
-   const q=clean(c.q),a=clean(c.a);
+   const q=clean(c.q);let a=clean(c.a);
    if(!Array.isArray(c.sourceIds)||!c.sourceIds.length||c.sourceIds.some(id=>!Number.isInteger(id)||id<1||id>sentences(text).length))throw Error('Kaynak cümle numarası geçersiz.');
-   const normalize=s=>clean(s).toLocaleLowerCase('tr').replace(/[\p{P}\p{S}]/gu,'').replace(/\s+/g,' ').trim();if(!c.sourceIds.some(id=>normalize(sentences(text)[id-1]).includes(normalize(a))))throw Error('Cevap kaynak cümlesinden aynen alınmalı.');
+   const normalize=s=>clean(s).toLocaleLowerCase('tr').replace(/[\p{P}\p{S}]/gu,'').replace(/\s+/g,' ').trim();if(!c.sourceIds.some(id=>normalize(sentences(text)[id-1]).includes(normalize(a))))a=[...new Set(c.sourceIds)].map(id=>sentences(text)[id-1]).join(' ');
    if(/(?:^|[\s(])(bu|şu|o)\s+(bölüm|metin|paragraf|bağlam|görsel|konu|yaklaşım|görüş|düşünce|durum)|yukarıda|aşağıda|söz konusu|metne göre|parçaya göre|boşlu[ğk]|\{\{c\d|_{2,}|temel (düşünce|görüş) nedir/iu.test(q))throw Error('Soru kaynağa gönderme yapıyor veya boşluk doldurma içeriyor.');
    if(q.length<12||q.length>600||!q.endsWith('?')||a.length>2000)throw Error('Soru veya cevabın kaynak dayanağı doğrulanamadı.');
    if(seen.has(q.toLocaleLowerCase('tr')))throw Error('Aynı soru tekrarlanıyor.');seen.add(q.toLocaleLowerCase('tr'));
