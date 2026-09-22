@@ -1,5 +1,6 @@
 pdfjsLib.GlobalWorkerOptions.workerSrc='pdf.worker.min.js';
-const $=id=>document.getElementById(id);let state={notes:[],cards:[],strokes:{}},db,currentFile='',loadVersion=0,pdfPageCount=0,highlightColor='yellow',resetBackupAvailable=false;
+const $=id=>document.getElementById(id);let state={notes:[],cards:[],strokes:{}},db,currentFile='',loadVersion=0,pdfPageCount=0,highlightColor='yellow',resetBackupAvailable=false,pdfDoc=null,pdfName='',pdfObserver=null,pdfLoading=false;
+let renderQueue=Promise.resolve();
 const pageLayers=new Map();
 const pageResizeObserver=new ResizeObserver(entries=>{for(const {target} of entries){const layer=target.querySelector('.textLayer'),canvas=target.querySelector('canvas');if(layer&&canvas)layer.style.transform=`scale(${canvas.getBoundingClientRect().width/canvas.width})`}});
 const inkColors={yellow:'#ffe34d',green:'#65dc83',red:'#ff737b',blue:'#69adff'};
@@ -9,25 +10,25 @@ const status=t=>$('status').textContent=t;
 const ready=new Promise((resolve,reject)=>{const r=indexedDB.open('feynman-notes-v1',1);r.onupgradeneeded=()=>r.result.createObjectStore('data');r.onsuccess=()=>{db=r.result;resolve()};r.onerror=()=>reject(r.error)});
 async function read(key){await ready;return new Promise((resolve,reject)=>{const r=db.transaction('data').objectStore('data').get(key);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
 async function write(key,value){await ready;return new Promise((resolve,reject)=>{const t=db.transaction('data','readwrite');t.objectStore('data').put(value,key);t.oncomplete=resolve;t.onerror=()=>reject(t.error);t.onabort=()=>reject(t.error)})}
-function save(){return write('state',state).then(()=>status('Kaydedildi · Bu tarayıcıda saklanır.')).catch(()=>status('Kayıt başarısız: tarayıcı depolama alanını kontrol et.'))}
+function save(){return write('state',state).then(()=>status('Kaydedildi · Bu tarayıcıda saklanır.')).catch(e=>{status('Kayıt başarısız: tarayıcı depolama alanını kontrol et.');throw e})}
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text)e.textContent=text;return e}
 function button(text,fn,cls=''){const b=el('button',cls,text);b.onclick=fn;return b}
 function picture(src){const img=el('img');img.src=src;img.alt='PDF üzerinde işaretlenen bölüm';return img}
-const generating=new Set();let activeGeneration=false;
+const generating=new Set();let activeGeneration=false,cardController=null;
 async function createCard(id){
  const n=state.notes.find(n=>n.id===id);if(window.Exams?.busy){status('Önce devam eden sınav hazırlığının bitmesini bekle.');return}if(!n||activeGeneration||state.cards.some(c=>c.noteId===id))return;
- activeGeneration=true;generating.add(id);render();let message='';
+ activeGeneration=true;cardController=new AbortController();generating.add(id);render();let message='';
  try{
-  const result=await LocalCards.generate(n.text,t=>{$('localStatus').textContent=t;status(t)},n.image);
+  const result=await LocalCards.generate(n.text,t=>{$('localStatus').textContent=t;status(t)},n.image,cardController.signal);
   if(!state.notes.includes(n)){message='Not silindiği için kart oluşturulmadı.';return}
   if(!result.length){message='Bu seçim tek başına bir soru için yeterli bilgi içermiyor. Daha açıklayıcı bir bölüm seç.';return}
-  const cards=result.map((qa,i)=>({id:crypto.randomUUID(),noteId:id,q:qa.q,a:qa.a,image:'',format:'qa',number:i+1}));
+  const cards=result.map((qa,i)=>({id:crypto.randomUUID(),noteId:id,q:qa.q,a:qa.a,image:n.image||'',sources:qa.sources||[],file:n.file,page:n.page,format:'qa',number:i+1}));
   state.cards.unshift(...cards);await save();message=cards.length+' soru–cevap kartı oluşturuldu. Notun yerinde kaldı.';
  }catch(e){message=e.message}
- finally{activeGeneration=false;generating.delete(id);render();$('localStatus').textContent=message;status(message)}
+ finally{activeGeneration=false;cardController=null;generating.delete(id);render();$('localStatus').textContent=message;status(message)}
 }
 $('checkLocal').onclick=async()=>{const b=$('checkLocal');b.disabled=true;$('localStatus').textContent='Yerel bağlantı kontrol ediliyor…';try{await LocalCards.check();$('localStatus').textContent='Yerel model hazır · API ücreti yok.'}catch(e){$('localStatus').textContent=e.message}finally{b.disabled=false}};
-function refreshMarkControls(){$('restoreReset').hidden=!resetBackupAvailable||!!currentFile||state.notes.length>0||state.cards.length>0;$('undoMarks').hidden=!(state.linkedDeletion||state.markBackup?.length);$('clearMarks').disabled=!currentFile}
+function refreshMarkControls(){$('restoreReset').hidden=!resetBackupAvailable;$('undoMarks').hidden=!(state.linkedDeletion||state.markBackup?.length);$('clearMarks').disabled=!currentFile}
 async function deleteLinked(noteIds,keys=[],cardIds=[]){
  const ids=new Set(noteIds),allKeys=new Set(keys),explicitCards=new Set(cardIds);
  const notes=state.notes.filter(n=>ids.has(n.id)),cards=state.cards.filter(c=>ids.has(c.noteId)||explicitCards.has(c.id)),strokes=[];
@@ -38,7 +39,7 @@ async function deleteLinked(noteIds,keys=[],cardIds=[]){
  state.notes=state.notes.filter(n=>!ids.has(n.id));state.cards=state.cards.filter(c=>!cards.includes(c));
  for(const p of pageLayers.values())p.redraw();getSelection().removeAllRanges();render();await save();status(`${notes.length} not, ${cards.length} kart ve bağlı PDF işaretleri silindi. “Silmeyi geri al” ile geri getirebilirsin.`);
 }
-$('clearMarks').onclick=async()=>{if(!currentFile)return;const file=[...pageLayers.values()][0]?.file;const ids=state.notes.filter(n=>n.sources?.length?n.sources.some(r=>r.key.startsWith(currentFile+':')):n.file===file).map(n=>n.id);await deleteLinked(ids,Object.keys(state.strokes).filter(k=>k.startsWith(currentFile+':')))};
+$('clearMarks').onclick=async()=>{if(!currentFile)return;const file=pdfName;const ids=state.notes.filter(n=>n.sources?.length?n.sources.some(r=>r.key.startsWith(currentFile+':')):n.file===file).map(n=>n.id);await deleteLinked(ids,Object.keys(state.strokes).filter(k=>k.startsWith(currentFile+':')))};
 $('undoMarks').onclick=async()=>{
  const b=state.linkedDeletion;
  if(b){for(const n of b.notes)if(!state.notes.some(x=>x.id===n.id))state.notes.push(n);for(const c of b.cards)if(!state.cards.some(x=>x.id===c.id))state.cards.push(c)}
@@ -46,9 +47,9 @@ $('undoMarks').onclick=async()=>{
  delete state.linkedDeletion;delete state.markBackup;for(const p of pageLayers.values())p.redraw();render();await save();status('Silinen notlar, kartlar ve PDF işaretleri geri yüklendi.');
 };
 function deleteNote(n){return deleteLinked([n.id])}
-function deleteCard(c){return deleteLinked(c.noteId?[c.noteId]:[],[],[c.id])}
-function jumpToNote(n){
- const source=n.sources?.[0];const p=source?[...pageLayers.values()].find(p=>p.key===source.key):null;
+function deleteCard(c){return deleteLinked([],[],[c.id])}
+async function jumpToNote(n){
+ const source=n.sources?.[0];if(source&&source.key.startsWith(currentFile+':')){await ensurePage(source.page)}const p=source?[...pageLayers.values()].find(p=>p.key===source.key):null;
  if(!p){status(source?'Bu notun PDF’ini yeniden yükle.':'Bu eski notun PDF bağlantısı henüz bulunamadı.');return}
  const panel=$('pages'),r=p.canvas.getBoundingClientRect(),scale=r.height/p.canvas.height;
  panel.scrollTo({top:panel.scrollTop+r.top-panel.getBoundingClientRect().top+source.top*scale-40,behavior:'smooth'});
@@ -68,19 +69,54 @@ function recoverNoteLinks(){
    const image=clip.crop.toDataURL('image/png');const n=state.notes.find(n=>!n.sources&&n.file===p.file&&String(n.page)===String(p.page)&&n.image===image);
    if(n){stroke.id=crypto.randomUUID();n.sources=[{key:p.key,strokeId:stroke.id,page:p.page,top:clip.top}];changed=true}
   }p.redraw();
- }if(changed){save();render()}
+ }if(changed){save().catch(()=>{});render()}
 }
 function render(){ refreshMarkControls();$('noteCount').textContent=state.notes.length;$('cardCount').textContent=state.cards.length;$('notes').replaceChildren();$('cards').replaceChildren();if(!state.notes.length)$('notes').append(el('div','empty','PDF’te çizdiğin bölümler burada birikir.'));if(!state.cards.length)$('cards').append(el('div','empty','Bir notun yanındaki “Karta dönüştür” düğmesine bas.'));
-state.notes.forEach(n=>{const box=el('article','note');box.append(el('div','meta',n.file+' · Sayfa '+n.page),picture(n.image));box.onclick=e=>{if(!e.target.closest('button,textarea'))jumpToNote(n)};const go=box.querySelector('img');go.tabIndex=0;go.setAttribute('role','button');go.setAttribute('aria-label','PDF’te bu bölüme git');go.style.cursor='pointer';go.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();jumpToNote(n)}};const t=el('textarea');t.value=n.text;t.disabled=generating.has(n.id);t.placeholder='İstersen bu görsele bir not ekle.';t.setAttribute('aria-label','Not metni');t.onchange=()=>{n.text=t.value;save()};box.append(t);const actions=el('div','actions');const made=state.cards.filter(c=>c.noteId===n.id).length;const b=button(generating.has(n.id)?'Kartlar hazırlanıyor…':made?made+' kart oluşturuldu':'Karta dönüştür',()=>createCard(n.id),'primary');b.disabled=!!made||activeGeneration;actions.append(b,button('Sil',()=>deleteNote(n),'danger'));box.append(actions);$('notes').append(box)});
-state.cards.forEach(c=>{const box=el('article','card');box.append(el('div','meta','SORU–CEVAP'));const q=el('textarea');q.value=c.q;q.setAttribute('aria-label','Kart sorusu');q.onchange=()=>{c.q=q.value;save()};box.append(q);if(c.image)box.append(picture(c.image));const answer=el('div','answer');answer.hidden=true;const a=el('textarea');a.value=c.a;a.setAttribute('aria-label','Kart cevabı');a.onchange=()=>{c.a=a.value;save()};answer.append(a);const actions=el('div','actions');const show=button('Cevabı göster',()=>{answer.hidden=!answer.hidden;show.textContent=answer.hidden?'Cevabı göster':'Cevabı gizle'});actions.append(show,button('Sil',()=>deleteCard(c),'danger'));box.append(actions,answer);$('cards').append(box)})}
-async function openPDF(bytes,name){const version=++loadVersion;status('PDF açılıyor…');const pdf=await pdfjsLib.getDocument({data:bytes.slice(0)}).promise;if(version!==loadVersion)return;pdfPageCount=pdf.numPages;currentFile=pdf.fingerprints[0];pageResizeObserver.disconnect();$('pages').replaceChildren();pageLayers.clear();for(let number=1;number<=pdf.numPages;number++){if(version!==loadVersion)return;const page=await pdf.getPage(number),vp=page.getViewport({scale:1.5}),paper=el('div','paper'),canvas=el('canvas'),ink=el('canvas','ink');canvas.width=ink.width=Math.ceil(vp.width);canvas.height=ink.height=Math.ceil(vp.height);paper.style.width=vp.width+'px';paper.append(canvas,ink,el('div','pdf-page-number','PDF sayfa '+number));$('pages').append(paper);await page.render({canvasContext:canvas.getContext('2d'),viewport:vp}).promise;const content=await page.getTextContent();const items=content.items.filter(i=>i.str?.trim()).map(i=>{const t=pdfjsLib.Util.transform(vp.transform,i.transform);return {text:i.str,x:t[4],y:t[5],w:i.width*vp.scale,h:Math.hypot(t[2],t[3])}});await attachDrawing(ink,canvas,items,number,name,currentFile,content,vp)}recoverNoteLinks();refreshMarkControls();status(name+' · '+pdf.numPages+' sayfa · Fosforlu kalemle boyayarak not ekleyebilirsin.')}
+state.notes.forEach(n=>{const box=el('article','note');box.append(el('div','meta',n.file+' · Sayfa '+n.page));if(n.image)box.append(picture(n.image));box.onclick=e=>{if(!e.target.closest('button,textarea'))jumpToNote(n)};const go=box.querySelector('img')||box;go.tabIndex=0;go.setAttribute('role','button');go.setAttribute('aria-label','PDF’te bu bölüme git');go.style.cursor='pointer';go.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();jumpToNote(n)}};const t=el('textarea');t.value=n.text;t.disabled=generating.has(n.id);t.placeholder='İstersen bu görsele bir not ekle.';t.setAttribute('aria-label','Not metni');t.oninput=()=>{n.text=t.value;save().catch(()=>{})};box.append(t);const actions=el('div','actions');const made=state.cards.filter(c=>c.noteId===n.id).length;const b=button(generating.has(n.id)?'Kartlar hazırlanıyor…':made?made+' kart oluşturuldu':'Karta dönüştür',()=>createCard(n.id),'primary');b.disabled=!!made||activeGeneration;actions.append(b);if(generating.has(n.id))actions.append(button('Hazırlığı durdur',()=>cardController?.abort()));actions.append(button('Sil',()=>deleteNote(n),'danger'));box.append(actions);$('notes').append(box)});
+state.cards.forEach(c=>{const box=el('article','card');box.append(el('div','meta',c.file?c.file+' · Sayfa '+c.page:'SORU–CEVAP'));const q=el('textarea');q.value=c.q;q.setAttribute('aria-label','Kart sorusu');q.oninput=()=>{c.q=q.value;save().catch(()=>{})};box.append(q);if(c.image)box.append(picture(c.image));const answer=el('div','answer');answer.hidden=true;const a=el('textarea');a.value=c.a;a.setAttribute('aria-label','Kart cevabı');a.oninput=()=>{c.a=a.value;save().catch(()=>{})};answer.append(a);if(c.sources?.length){const details=el('details');details.append(el('summary',null,'Kaynak dayanağı'));c.sources.forEach(t=>details.append(el('p',null,t)));answer.append(details)}const actions=el('div','actions');const show=button('Cevabı göster',()=>{answer.hidden=!answer.hidden;show.textContent=answer.hidden?'Cevabı göster':'Cevabı gizle'});actions.append(show,button('Sil',()=>deleteCard(c),'danger'));box.append(actions,answer);$('cards').append(box)})}
+async function getPDFText(number){
+ if(!pdfDoc)throw Error('Önce PDF yükle.');
+ const page=await pdfDoc.getPage(number),content=await page.getTextContent();
+ const height=page.getViewport({scale:1}).height,items=content.items.filter(i=>i.str?.trim()&&i.transform[5]>height*.04&&i.transform[5]<height*.94).map(i=>({text:i.str,x:i.transform[4],y:-i.transform[5],w:i.width,h:Math.abs(i.transform[3])}));
+ const weights=new Map();for(const i of items){const h=Math.round(i.h);weights.set(h,(weights.get(h)||0)+i.text.length)}const bodySize=[...weights].sort((a,b)=>b[1]-a[1])[0]?.[0]||11;
+ const body=items.filter(i=>i.h>=bodySize*.9),side=items.filter(i=>i.h<bodySize*.9);
+ return [extractLines(body),extractLines(side)].filter(Boolean).join('\n\n');
+}
+async function ensurePage(number){
+ if(pageLayers.has(number))return pageLayers.get(number);
+ const version=loadVersion,doc=pdfDoc,paper=$('pages').querySelector('[data-page="'+number+'"]');if(!paper||!doc)return;
+ const task=async()=>{
+  if(version!==loadVersion||pageLayers.has(number))return pageLayers.get(number);
+  const page=await doc.getPage(number);if(version!==loadVersion)return;
+  const vp=page.getViewport({scale:1.5}),canvas=el('canvas'),ink=el('canvas','ink');canvas.width=ink.width=Math.ceil(vp.width);canvas.height=ink.height=Math.ceil(vp.height);
+  paper.replaceChildren(canvas,ink,el('div','pdf-page-number','PDF sayfa '+number));paper.style.aspectRatio=canvas.width+'/'+canvas.height;
+  await page.render({canvasContext:canvas.getContext('2d'),viewport:vp}).promise;if(version!==loadVersion)return;
+  const content=await page.getTextContent();await attachDrawing(ink,canvas,[],number,pdfName,currentFile,content,vp);recoverNoteLinks();page.cleanup();if(!selecting){const bounds=$('pages').getBoundingClientRect();for(const [n,p] of pageLayers){const r=p.canvas.parentElement.getBoundingClientRect();if(n!==number&&(r.bottom<bounds.top-800||r.top>bounds.bottom+800))releasePage(n)}}return pageLayers.get(number);
+ };
+ const result=renderQueue.then(task);renderQueue=result.catch(e=>status('Sayfa açılamadı: '+e.message));return result;
+}
+function releasePage(number){
+ const p=pageLayers.get(number);if(!p||selecting)return;
+ const paper=p.canvas.parentElement;pageResizeObserver.unobserve(paper);p.canvas.width=p.ink.width=0;paper.replaceChildren(el('div','pdf-page-number','PDF sayfa '+number));pageLayers.delete(number);
+}
+async function openPDF(bytes,name){
+ const version=++loadVersion;selecting=false;cancelAnimationFrame(scrollFrame);pdfLoading=true;status('PDF açılıyor…');
+ try{
+ const doc=await pdfjsLib.getDocument({data:bytes.slice(0)}).promise;if(version!==loadVersion){await doc.destroy();return false}
+ const first=await doc.getPage(1),vp=first.getViewport({scale:1.5});pdfObserver?.disconnect();pageResizeObserver.disconnect();
+ const old=pdfDoc;for(const n of [...pageLayers.keys()])releasePage(n);pageLayers.clear();$('pages').replaceChildren();pdfDoc=doc;pdfName=name;currentFile=doc.fingerprints[0];pdfPageCount=doc.numPages;if(old)await old.destroy();
+ const fragment=document.createDocumentFragment();for(let n=1;n<=doc.numPages;n++){const paper=el('div','paper');paper.dataset.page=n;paper.style.width=vp.width+'px';paper.style.aspectRatio=Math.ceil(vp.width)+'/'+Math.ceil(vp.height);paper.append(el('div','pdf-page-number','PDF sayfa '+n));fragment.append(paper)}$('pages').append(fragment);$('pages').scrollTop=0;
+ pdfObserver=new IntersectionObserver(entries=>{for(const e of entries){const n=Number(e.target.dataset.page);if(e.isIntersecting)ensurePage(n).catch(()=>{});else releasePage(n)}},{root:$('pages'),rootMargin:'700px 0px'});for(const paper of $('pages').children)pdfObserver.observe(paper);
+ await ensurePage(1);refreshMarkControls();status(name+' · '+doc.numPages+' sayfa · Görünen sayfalar hazır.');return true;
+ }finally{if(version===loadVersion)pdfLoading=false}
+}
 function extractLines(items){
  const rows=[];
  for(const item of [...items].sort((a,b)=>a.y-b.y||a.x-b.x)){
   let row=rows.find(r=>Math.abs(r.y-item.y)<Math.max(3,item.h*.3));
   if(!row){row={y:item.y,items:[]};rows.push(row)}row.items.push(item);
  }
- return rows.map(r=>r.items.sort((a,b)=>a.x-b.x).map(i=>i.text).join(' ')).join('\n');
+ return rows.map(r=>r.items.sort((a,b)=>a.x-b.x).map((i,k,a)=>(k&&i.x-(a[k-1].x+a[k-1].w)>i.h*.12?' ':'')+i.text).join('')).join('\n');
 }
 async function attachDrawing(ink,canvas,items,page,file,fingerprint,content,viewport){
  const key=fingerprint+':'+page,ctx=ink.getContext('2d');
@@ -96,7 +132,7 @@ function textPosition(x,y){
  let best=null,score=Infinity;
  for(const p of pageLayers.values())for(const span of p.layer.querySelectorAll('span')){
   const node=span.firstChild;if(!node||node.nodeType!==3||!node.length)continue;
-  const r=span.getBoundingClientRect(),dy=y<r.top?r.top-y:y>r.bottom?y-r.bottom:0,dx=x<r.left?r.left-x:x>r.right?x-r.right:0;
+  const r=span.getBoundingClientRect();if(r.bottom<0||r.top>innerHeight)continue;const dy=y<r.top?r.top-y:y>r.bottom?y-r.bottom:0,dx=x<r.left?r.left-x:x>r.right?x-r.right:0;
   const rank=dy*10000+dx;if(rank<score){score=rank;best={node,r}}
  }
  if(!best)return null;const {node,r}=best;
@@ -115,33 +151,33 @@ document.addEventListener('mouseup',()=>{
  if(!selecting)return;selecting=false;cancelAnimationFrame(scrollFrame);
  const selection=getSelection();if(!selection.rangeCount||selection.isCollapsed)return;
  const range=selection.getRangeAt(0),segments=[];
- for(const p of pageLayers.values()){
+ for(const p of [...pageLayers.values()].sort((a,b)=>a.page-b.page)){
   const bounds=p.layer.getBoundingClientRect(),sx=p.canvas.width/bounds.width,sy=p.canvas.height/bounds.height,rects=[],texts=[];
   for(const span of p.layer.querySelectorAll('span')){
    const node=span.firstChild;if(!node||node.nodeType!==Node.TEXT_NODE||!range.intersectsNode(node))continue;
    const part=document.createRange();part.selectNodeContents(node);
    if(range.startContainer===node)part.setStart(node,range.startOffset);
    if(range.endContainer===node)part.setEnd(node,range.endOffset);
-   if(part.collapsed)continue;texts.push(part.toString());
+   if(part.collapsed)continue;const tr=part.getBoundingClientRect();texts.push({text:part.toString(),x:tr.x,y:tr.y,w:tr.width,h:tr.height});
    for(const r of part.getClientRects()){if(r.width<.1||r.height<.1)continue;rects.push({x:Math.max(0,(r.left-bounds.left)*sx),y:Math.max(0,(r.top-bounds.top)*sy),w:r.width*sx,h:r.height*sy})}
   }
   if(!rects.length)continue;
   const stroke={id:crypto.randomUUID(),rects,color:selectionColor};(state.strokes[p.key]??=[]).push(stroke);p.redraw();
   const left=Math.max(0,Math.min(...rects.map(r=>r.x))-3),top=Math.max(0,Math.min(...rects.map(r=>r.y))-3),right=Math.min(p.canvas.width,Math.max(...rects.map(r=>r.x+r.w))+3),bottom=Math.min(p.canvas.height,Math.max(...rects.map(r=>r.y+r.h))+3);
-  const crop=document.createElement('canvas');crop.width=Math.ceil(right-left);crop.height=Math.ceil(bottom-top);const c=crop.getContext('2d');c.drawImage(p.canvas,left,top,right-left,bottom-top,0,0,crop.width,crop.height);c.drawImage(p.ink,left,top,right-left,bottom-top,0,0,crop.width,crop.height);segments.push({crop,p,strokeId:stroke.id,top,text:texts.join('\n')});
+  const crop=document.createElement('canvas');crop.width=Math.ceil(right-left);crop.height=Math.ceil(bottom-top);const c=crop.getContext('2d');c.drawImage(p.canvas,left,top,right-left,bottom-top,0,0,crop.width,crop.height);c.drawImage(p.ink,left,top,right-left,bottom-top,0,0,crop.width,crop.height);segments.push({crop,p,strokeId:stroke.id,top,text:extractLines(texts)});
  }
  if(!segments.length)return;
  const combined=document.createElement('canvas');combined.width=Math.max(...segments.map(s=>s.crop.width));combined.height=segments.reduce((h,s)=>h+s.crop.height+12,0)-12;const ctx=combined.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,combined.width,combined.height);let y=0;segments.forEach(s=>{ctx.drawImage(s.crop,0,y);y+=s.crop.height+12});
- state.notes.unshift({id:crypto.randomUUID(),sources:segments.map(s=>({key:s.p.key,strokeId:s.strokeId,page:s.p.page,top:s.top})),file:segments[0].p.file,page:segments.length===1?segments[0].p.page:segments[0].p.page+'–'+segments.at(-1).p.page,text:segments.map(s=>s.text).join('\n\n'),kind:'highlight',color:selectionColor,image:combined.toDataURL('image/png')});selection.removeAllRanges();render();save();
+ state.notes.unshift({id:crypto.randomUUID(),sources:segments.map(s=>({key:s.p.key,strokeId:s.strokeId,page:s.p.page,top:s.top})),file:segments[0].p.file,page:segments.length===1?segments[0].p.page:segments[0].p.page+'–'+segments.at(-1).p.page,text:segments.map(s=>s.text).join('\n\n'),kind:'highlight',color:selectionColor,image:combined.toDataURL('image/png')});selection.removeAllRanges();render();save().catch(()=>{});
 });
-$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const bytes=await f.arrayBuffer();await openPDF(bytes,f.name);await write('pdf',{bytes,name:f.name})}catch(err){status('PDF açılamadı: '+err.message)}finally{e.target.value=''}};
-async function initializeVersion(){
- await ready;
- return new Promise((resolve,reject)=>{const t=db.transaction('data','readwrite'),s=t.objectStore('data');const version=s.get('workspaceVersion');let reset=false;
- version.onsuccess=()=>{if(version.result==='v10')return;const oldState=s.get('state'),oldPDF=s.get('pdf');oldPDF.onsuccess=()=>{if(oldState.result||oldPDF.result)s.put({state:oldState.result,pdf:oldPDF.result},'resetBackup');s.put({notes:[],cards:[],strokes:{}},'state');s.delete('pdf');s.put('v10','workspaceVersion');reset=true}};
- t.oncomplete=()=>resolve(reset);t.onerror=()=>reject(t.error);t.onabort=()=>reject(t.error);
- });
-}
-$('restoreReset').onclick=async()=>{try{const backup=await read('resetBackup');if(!backup)return;await new Promise((resolve,reject)=>{const t=db.transaction('data','readwrite'),s=t.objectStore('data');s.put(backup.state||{notes:[],cards:[],strokes:{}},'state');if(backup.pdf)s.put(backup.pdf,'pdf');s.delete('resetBackup');t.oncomplete=resolve;t.onerror=()=>reject(t.error)});location.reload()}catch(e){status('Geri yükleme başarısız: '+e.message)}};
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(activeGeneration||window.Exams?.busy||pdfLoading){status('Önce devam eden işlemi bitir veya durdur.');e.target.value='';return}try{const bytes=await f.arrayBuffer();if(await openPDF(bytes,f.name))await write('pdf',{bytes,name:f.name})}catch(err){status('PDF açılamadı: '+(err.name==='InvalidPDFException'?'Dosya geçerli bir PDF değil veya bozulmuş. Mevcut çalışma korundu.':err.message))}finally{e.target.value=''}};
+async function initializeVersion(){await ready;await write('workspaceVersion','v20');return false}
+$('restoreReset').onclick=async()=>{try{
+ if(activeGeneration||window.Exams?.busy||pdfLoading)throw Error('Önce devam eden işlemin bitmesini bekle.');
+ const backup=await read('resetBackup');if(!backup)return;
+ if(!confirm('Önceki çalışma geri getirilecek. Şu anki çalışma da geri dönüş için saklanacak. Devam edilsin mi?'))return;
+ const current={state:structuredClone(state),pdf:await read('pdf'),'exams-v1':await read('exams-v1')||[]};
+ await new Promise((resolve,reject)=>{const t=db.transaction('data','readwrite'),s=t.objectStore('data');s.put(backup.state||{notes:[],cards:[],strokes:{}},'state');if(backup.pdf)s.put(backup.pdf,'pdf');else s.delete('pdf');s.put(backup['exams-v1']||[],'exams-v1');s.put(current,'resetBackup');t.oncomplete=resolve;t.onerror=()=>reject(t.error);t.onabort=()=>reject(t.error)});location.reload();
+ }catch(e){status('Geri yükleme başarısız: '+e.message)}};
 (async()=>{try{const reset=await initializeVersion();resetBackupAvailable=!!await read('resetBackup');state=await read('state')||state;render();const pdf=await read('pdf');if(pdf)await openPDF(pdf.bytes,pdf.name);else if(reset)status('v10 · PDF, notlar, kartlar ve işaretler sıfırlandı.')}catch(e){render();status('Kayıtlı veriler açılamadı: '+e.message)}})();
 try{document.modelContext?.registerTool({name:'list_notes',description:'Read saved study notes and card counts.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,untrustedContentHint:true},execute:()=>({notes:state.notes.map(({id,text,page,file})=>({id,text,page,file})),cards:state.cards.length})})}catch{}
