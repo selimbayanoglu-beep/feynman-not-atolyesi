@@ -171,7 +171,7 @@ document.addEventListener('mouseup',()=>{
  state.notes.unshift({id:crypto.randomUUID(),sources:segments.map(s=>({key:s.p.key,strokeId:s.strokeId,page:s.p.page,top:s.top})),file:segments[0].p.file,page:segments.length===1?segments[0].p.page:segments[0].p.page+'–'+segments.at(-1).p.page,text:segments.map(s=>s.text).join('\n\n'),kind:'highlight',color:selectionColor,image:combined.toDataURL('image/png')});selection.removeAllRanges();render();save().catch(()=>{});
 });
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(activeGeneration||window.Exams?.busy||pdfLoading){status('Önce devam eden işlemi bitir veya durdur.');e.target.value='';return}try{const bytes=await f.arrayBuffer();if(await openPDF(bytes,f.name))await write('pdf',{bytes,name:f.name})}catch(err){status('PDF açılamadı: '+(err.name==='InvalidPDFException'?'Dosya geçerli bir PDF değil veya bozulmuş. Mevcut çalışma korundu.':err.message))}finally{e.target.value=''}};
-async function initializeVersion(){await ready;await write('workspaceVersion','v20');return false}
+async function initializeVersion(){await ready;await write('workspaceVersion','v22')}
 $('restoreReset').onclick=async()=>{try{
  if(activeGeneration||window.Exams?.busy||pdfLoading)throw Error('Önce devam eden işlemin bitmesini bekle.');
  const backup=await read('resetBackup');if(!backup)return;
@@ -179,5 +179,5 @@ $('restoreReset').onclick=async()=>{try{
  const current={state:structuredClone(state),pdf:await read('pdf'),'exams-v1':await read('exams-v1')||[]};
  await new Promise((resolve,reject)=>{const t=db.transaction('data','readwrite'),s=t.objectStore('data');s.put(backup.state||{notes:[],cards:[],strokes:{}},'state');if(backup.pdf)s.put(backup.pdf,'pdf');else s.delete('pdf');s.put(backup['exams-v1']||[],'exams-v1');s.put(current,'resetBackup');t.oncomplete=resolve;t.onerror=()=>reject(t.error);t.onabort=()=>reject(t.error)});location.reload();
  }catch(e){status('Geri yükleme başarısız: '+e.message)}};
-(async()=>{try{const reset=await initializeVersion();resetBackupAvailable=!!await read('resetBackup');state=await read('state')||state;render();const pdf=await read('pdf');if(pdf)await openPDF(pdf.bytes,pdf.name);else if(reset)status('v10 · PDF, notlar, kartlar ve işaretler sıfırlandı.')}catch(e){render();status('Kayıtlı veriler açılamadı: '+e.message)}})();
+(async()=>{try{await initializeVersion();resetBackupAvailable=!!await read('resetBackup');state=await read('state')||state;render();const pdf=await read('pdf');if(pdf)await openPDF(pdf.bytes,pdf.name)}catch(e){render();status('Kayıtlı veriler açılamadı: '+e.message)}})();
 try{document.modelContext?.registerTool({name:'list_notes',description:'Read saved study notes and card counts.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,untrustedContentHint:true},execute:()=>({notes:state.notes.map(({id,text,page,file})=>({id,text,page,file})),cards:state.cards.length})})}catch{}
