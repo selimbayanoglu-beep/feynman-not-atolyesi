@@ -1,0 +1,12 @@
+# User data and generated artifacts
+outputs/
+work/
+
+# Local runtime files
+.DS_Store
+*.log
+*.tmp
+.env
+.env.*
+!.env.example
+
