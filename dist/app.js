@@ -128,9 +128,9 @@ async function openPDF(bytes,name){
  try{
  const doc=await pdfjsLib.getDocument({data:bytes.slice(0)}).promise;if(version!==loadVersion){await doc.destroy();return false}
  const first=await doc.getPage(1),vp=first.getViewport({scale:1.5});pdfObserver?.disconnect();pageResizeObserver.disconnect();
- const old=pdfDoc;for(const n of [...pageLayers.keys()])releasePage(n);pageLayers.clear();$('pages').replaceChildren();pdfDoc=doc;pdfName=name;currentFile=doc.fingerprints[0];pdfPageCount=doc.numPages;if(old)await old.destroy();
- const fragment=document.createDocumentFragment();for(let n=1;n<=doc.numPages;n++){const paper=el('div','paper');paper.dataset.page=n;paper.style.width='100%';paper.style.aspectRatio=Math.ceil(vp.width)+'/'+Math.ceil(vp.height);paper.append(el('div','pdf-page-number','PDF sayfa '+n));fragment.append(paper)}$('pages').append(fragment);$('pages').scrollTop=0;$('pages').scrollLeft=0;
- pdfObserver=new IntersectionObserver(entries=>{for(const e of entries){const n=Number(e.target.dataset.page);if(e.isIntersecting)ensurePage(n).catch(()=>{});else releasePage(n)}},{root:$('pages'),rootMargin:'700px 0px'});for(const paper of $('pages').children)pdfObserver.observe(paper);
+ const old=pdfDoc;for(const n of [...pageLayers.keys()])releasePage(n);pageLayers.clear();const stage=$('pagesStage')||$('pages');stage.replaceChildren();pdfDoc=doc;pdfName=name;currentFile=doc.fingerprints[0];pdfPageCount=doc.numPages;if(old)await old.destroy();
+ const fragment=document.createDocumentFragment();for(let n=1;n<=doc.numPages;n++){const paper=el('div','paper');paper.dataset.page=n;paper.style.width='100%';paper.style.aspectRatio=Math.ceil(vp.width)+'/'+Math.ceil(vp.height);paper.append(el('div','pdf-page-number','PDF sayfa '+n));fragment.append(paper)}stage.append(fragment);$('pages').scrollTop=0;$('pages').scrollLeft=0;
+ pdfObserver=new IntersectionObserver(entries=>{for(const e of entries){const n=Number(e.target.dataset.page);if(e.isIntersecting)ensurePage(n).catch(()=>{});else releasePage(n)}},{root:$('pages'),rootMargin:'700px 0px'});for(const paper of stage.children)pdfObserver.observe(paper);
  await ensurePage(1);refreshMarkControls();window.PdfNav?.reset(doc.numPages);status(name+' · '+doc.numPages+' sayfa · Görünen sayfalar hazır.');return true;
  }finally{if(version===loadVersion)pdfLoading=false}
 }
@@ -257,7 +257,7 @@ window.PdfNav=(()=>{
   if(!pdfDoc||!pdfPageCount){status('Önce bir PDF yükle.');return}
   const n=Math.max(1,Math.min(pdfPageCount,Math.round(Number(num)||1)));
   const paper=panel.querySelector('[data-page="'+n+'"]');if(!paper)return;
-  panel.scrollTo({top:panel.scrollTop+paper.getBoundingClientRect().top-panel.getBoundingClientRect().top-6,left:0,behavior:'auto'});
+  panel.scrollTo({top:panel.scrollTop+paper.getBoundingClientRect().top-panel.getBoundingClientRect().top-6,behavior:'auto'});
   await ensurePage(n);
   paper.animate([{outline:'3px solid #2855dc'},{outline:'3px solid transparent'}],{duration:900});
   status('PDF sayfa '+n+' / '+pdfPageCount);
@@ -277,7 +277,7 @@ window.PdfNav=(()=>{
   idx=((i%matches.length)+matches.length)%matches.length;
   countEl.textContent=(idx+1)+'/'+matches.length;
   const hit=matches[idx],paper=panel.querySelector('[data-page="'+hit.page+'"]');if(!paper)return;
-  panel.scrollTo({top:panel.scrollTop+paper.getBoundingClientRect().top-panel.getBoundingClientRect().top-6,left:0,behavior:'auto'});
+  panel.scrollTo({top:panel.scrollTop+paper.getBoundingClientRect().top-panel.getBoundingClientRect().top-6,behavior:'auto'});
   const layerObj=await ensurePage(hit.page);clearHits();
   if(!layerObj)return;
   const needle=norm(qInput.value.trim()),tokens=needle.split(' ').filter(Boolean);
@@ -366,7 +366,7 @@ window.PdfNav=(()=>{
   scrubber.addEventListener('pointerup',stopDrag);scrubber.addEventListener('pointercancel',stopDrag);scrubber.addEventListener('lostpointercapture',stopDrag);
   panel.addEventListener('scroll',updateScrubber,{passive:true});
   let sRaf=0;const sched=()=>{cancelAnimationFrame(sRaf);sRaf=requestAnimationFrame(updateScrubber)};
-  new ResizeObserver(sched).observe(panel);new MutationObserver(sched).observe(panel,{childList:true});
+  new ResizeObserver(sched).observe(panel);new MutationObserver(sched).observe($('pagesStage')||panel,{childList:true});
  }
  return {reset(pages){textCache.clear();matches=[];idx=-1;if(countEl)countEl.textContent='';if(gotoInput){gotoInput.max=String(pages||1);gotoInput.placeholder='1–'+(pages||1)}updateScrubber()}};
 })();
