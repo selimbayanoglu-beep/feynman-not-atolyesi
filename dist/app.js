@@ -30,22 +30,22 @@ async function createCard(id){
 }
 $('checkLocal').onclick=async()=>{const b=$('checkLocal');b.disabled=true;$('localStatus').textContent='Yerel bağlantı kontrol ediliyor…';try{await LocalCards.check();$('localStatus').textContent='Yerel model hazır · API ücreti yok.'}catch(e){$('localStatus').textContent=e.message}finally{b.disabled=false}};
 function refreshMarkControls(){$('restoreReset').hidden=!resetBackupAvailable;$('undoMarks').hidden=!(state.linkedDeletion||state.markBackup?.length);$('clearMarks').disabled=!currentFile}
-async function deleteLinked(noteIds,keys=[],cardIds=[]){
- const ids=new Set(noteIds),allKeys=new Set(keys),explicitCards=new Set(cardIds);
- const notes=state.notes.filter(n=>ids.has(n.id)),cards=state.cards.filter(c=>ids.has(c.noteId)||explicitCards.has(c.id)),strokes=[];
+async function deleteLinked(noteIds,keys=[],cardIds=[],takenIds=[]){
+ const ids=new Set(noteIds),allKeys=new Set(keys),explicitCards=new Set(cardIds),explicitTaken=new Set(takenIds);
+ const notes=state.notes.filter(n=>ids.has(n.id)),cards=state.cards.filter(c=>ids.has(c.noteId)||explicitCards.has(c.id)),taken=(state.takenNotes||[]).filter(t=>ids.has(t.noteId)||explicitTaken.has(t.id)),strokes=[];
  const refs=new Map();for(const n of notes)for(const r of n.sources||[]){if(!refs.has(r.key))refs.set(r.key,new Set());refs.get(r.key).add(r.strokeId)}
  for(const key of new Set([...allKeys,...refs.keys()])){const removed=(state.strokes[key]||[]).filter(s=>allKeys.has(key)||refs.get(key)?.has(s.id));if(removed.length){strokes.push({key,strokes:removed});state.strokes[key]=(state.strokes[key]||[]).filter(s=>!removed.includes(s))}}
- if(!notes.length&&!cards.length&&!strokes.length){status('Silinecek bağlı kayıt yok.');return}
- state.linkedDeletion={notes,cards,strokes};delete state.markBackup;
- state.notes=state.notes.filter(n=>!ids.has(n.id));state.cards=state.cards.filter(c=>!cards.includes(c));
- for(const p of pageLayers.values())p.redraw();getSelection().removeAllRanges();render();await save();status(`${notes.length} not, ${cards.length} kart ve bağlı PDF işaretleri silindi. “Silmeyi geri al” ile geri getirebilirsin.`);
+ if(!notes.length&&!cards.length&&!strokes.length&&!taken.length){status('Silinecek bağlı kayıt yok.');return}
+ state.linkedDeletion={notes,cards,strokes,taken};delete state.markBackup;
+ state.notes=state.notes.filter(n=>!ids.has(n.id));state.cards=state.cards.filter(c=>!cards.includes(c));state.takenNotes=(state.takenNotes||[]).filter(t=>!taken.includes(t));
+ for(const p of pageLayers.values())p.redraw();getSelection().removeAllRanges();render();await save();status(`${notes.length} not, ${taken.length} 03 Notlarım, ${cards.length} kart ve bağlı PDF işaretleri silindi. “Geri al” ile geri getirebilirsin.`);
 }
-$('clearMarks').onclick=async()=>{if(!currentFile)return;const file=pdfName;const ids=state.notes.filter(n=>n.sources?.length?n.sources.some(r=>r.key.startsWith(currentFile+':')):n.file===file).map(n=>n.id);await deleteLinked(ids,Object.keys(state.strokes).filter(k=>k.startsWith(currentFile+':')))};
+$('clearMarks').onclick=async()=>{if(!currentFile)return;const file=pdfName;const ids=state.notes.filter(n=>n.sources?.length?n.sources.some(r=>r.key.startsWith(currentFile+':')):n.file===file).map(n=>n.id);const takenIds=(state.takenNotes||[]).filter(t=>ids.includes(t.noteId)||t.file===file).map(t=>t.id);await deleteLinked(ids,Object.keys(state.strokes).filter(k=>k.startsWith(currentFile+':')),[],takenIds)};
 $('undoMarks').onclick=async()=>{
- const b=state.linkedDeletion;
- if(b){for(const n of b.notes)if(!state.notes.some(x=>x.id===n.id))state.notes.push(n);for(const c of b.cards)if(!state.cards.some(x=>x.id===c.id))state.cards.push(c)}
+ const b=state.linkedDeletion;state.takenNotes??=[];
+ if(b){for(const n of b.notes)if(!state.notes.some(x=>x.id===n.id))state.notes.push(n);for(const t of b.taken||[])if(!state.takenNotes.some(x=>x.id===t.id))state.takenNotes.push(t);for(const c of b.cards)if(!state.cards.some(x=>x.id===c.id))state.cards.push(c)}
  for(const {key,strokes} of b?.strokes||state.markBackup||[]){const current=state.strokes[key]||[];state.strokes[key]=[...strokes.filter(s=>!s.id||!current.some(x=>x.id===s.id)),...current]}
- delete state.linkedDeletion;delete state.markBackup;for(const p of pageLayers.values())p.redraw();render();await save();status('Silinen notlar, kartlar ve PDF işaretleri geri yüklendi.');
+ delete state.linkedDeletion;delete state.markBackup;for(const p of pageLayers.values())p.redraw();render();await save();status('Silinen notlar, 03 Notlarım, kartlar ve PDF işaretleri geri yüklendi.');
 };
 function deleteNote(n){return deleteLinked([n.id])}
 function deleteCard(c){return deleteLinked([],[],[c.id])}
