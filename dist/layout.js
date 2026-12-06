@@ -1,7 +1,7 @@
 (() => {
  // Yerleşim modları: geniş ekran (4 sütun), bölünmüş (tablet dikey: PDF + seçili sütun), tek sütun (telefon).
  const main=document.querySelector('main'),sections=[...main.querySelectorAll(':scope>section')],panel=$('pages'),tabs=[...document.querySelectorAll('#tabs [data-tab]')];
- const count=sections.length,defaults=[48,18,17,17],clamp=(min,max,v)=>Math.max(min,Math.min(max,v)),STORAGE_KEY='not-atolyesi-layout-v2';
+ const count=sections.length,defaults=[54,23,23],clamp=(min,max,v)=>Math.max(min,Math.min(max,v)),STORAGE_KEY='not-atolyesi-layout-v3';
  let widths=[...defaults],zoom=100,split=68,tab=1,mode='wide',pdfExpanded=false;
  try{const p=JSON.parse(localStorage.getItem(STORAGE_KEY));
   if(p?.widths?.length===count&&p.widths.every(n=>Number.isFinite(n)&&n>=8)&&Math.abs(p.widths.reduce((a,b)=>a+b,0)-100)<.1)widths=p.widths;
@@ -32,7 +32,7 @@
   else main.style.gridTemplateColumns='minmax(0,1fr)';
  }
  if(expandBtn)expandBtn.onclick=()=>{pdfExpanded=!pdfExpanded;layout()};
- const labels=['PDF ve notlar genişliği','Notlar ve Notlarım genişliği','Notlarım ve kartlar genişliği'];
+ const labels=['PDF ve notlar genişliği','Notlar ve Notlarım genişliği'];
  for(let i=0;i<count-1;i++){
   const h=el('div','column-handle');h.tabIndex=0;h.setAttribute('role','separator');h.setAttribute('aria-orientation','vertical');h.setAttribute('aria-label',labels[i]||'Sütun genişliği');h.setAttribute('aria-valuemin','8');h.setAttribute('aria-valuemax','84');main.insertBefore(h,sections[i+1]);handles.push(h);
   const adjust=(start,delta)=>{

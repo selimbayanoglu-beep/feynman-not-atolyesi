@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { spawn } = require('node:child_process');
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -234,6 +235,44 @@ async function handleApi(req, res, url) {
 
   if (pathname === '/api/data/meta' && req.method === 'GET') {
     return sendJson(res, 200, meta);
+  }
+
+  if (pathname === '/api/export-apkg' && req.method === 'POST') {
+    const buf = await readBody(req, MAX_JSON_BYTES);
+    let parsed;
+    try {
+      parsed = JSON.parse(buf.toString('utf8'));
+    } catch {
+      return sendJson(res, 400, { error: 'Geçersiz JSON.' });
+    }
+    if (!Array.isArray(parsed?.cards) || !parsed.cards.length) {
+      return sendJson(res, 400, { error: 'Aktarılacak kart bulunamadı.' });
+    }
+    const scriptPath = path.join(__dirname, 'make_apkg.py');
+    const apkgBytes = await new Promise((resolve, reject) => {
+      const py = spawn('python3', [scriptPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+      const out = [];
+      const err = [];
+      py.stdout.on('data', d => out.push(d));
+      py.stderr.on('data', d => err.push(d));
+      py.on('error', reject);
+      py.on('close', code => {
+        if (code !== 0) reject(new Error(Buffer.concat(err).toString('utf8').trim() || 'APKG oluşturulamadı.'));
+        else resolve(Buffer.concat(out));
+      });
+      py.stdin.end(buf);
+    });
+    const safeName = String(parsed.deckName || 'feynman-notlarim')
+      .replace(/[^a-zA-Z0-9çğıöşüÇĞİÖŞÜ _-]/g, '')
+      .trim()
+      .slice(0, 60) || 'feynman-notlarim';
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': apkgBytes.length,
+      'Content-Disposition': `attachment; filename="feynman-notlarim.apkg"; filename*=UTF-8''${encodeURIComponent(safeName + '.apkg')}`,
+      'Cache-Control': 'no-store',
+    });
+    return res.end(apkgBytes);
   }
 
   if (pathname === '/api/data/pdf') {
