@@ -1,6 +1,7 @@
 # User data and generated artifacts
 outputs/
 work/
+data/
 
 # Local runtime files
 .DS_Store

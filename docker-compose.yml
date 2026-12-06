@@ -1,0 +1,14 @@
+services:
+  not-atolyesi:
+    build: .
+    container_name: feynman-not-atolyesi
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    env_file:
+      - .env
+    environment:
+      - DATA_DIR=/data
+      - PORT=3000
+    volumes:
+      - ./data:/data

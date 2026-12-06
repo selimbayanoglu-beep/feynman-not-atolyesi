@@ -8,9 +8,10 @@ document.querySelectorAll('[data-color]').forEach(b=>b.onclick=()=>{highlightCol
 
 const status=t=>$('status').textContent=t;
 const ready=new Promise((resolve,reject)=>{const r=indexedDB.open('feynman-notes-v1',1);r.onupgradeneeded=()=>r.result.createObjectStore('data');r.onsuccess=()=>{db=r.result;resolve()};r.onerror=()=>reject(r.error)});
-async function read(key){await ready;return new Promise((resolve,reject)=>{const r=db.transaction('data').objectStore('data').get(key);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
-async function write(key,value){await ready;return new Promise((resolve,reject)=>{const t=db.transaction('data','readwrite');t.objectStore('data').put(value,key);t.oncomplete=resolve;t.onerror=()=>reject(t.error);t.onabort=()=>reject(t.error)})}
-function save(){return write('state',state).then(()=>status('Kaydedildi · '+new Date().toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'})+' · Bu tarayıcıda saklanır.')).catch(e=>{status('Kayıt başarısız: tarayıcı depolama alanını kontrol et.');throw e})}
+async function read(key){if(window.ServerSync?.enabled)return ServerSync.read(key);await ready;return new Promise((resolve,reject)=>{const r=db.transaction('data').objectStore('data').get(key);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
+async function write(key,value){if(window.ServerSync?.enabled)return ServerSync.write(key,value);await ready;return new Promise((resolve,reject)=>{const t=db.transaction('data','readwrite');t.objectStore('data').put(value,key);t.oncomplete=resolve;t.onerror=()=>reject(t.error);t.onabort=()=>reject(t.error)})}
+async function removeKey(key){if(window.ServerSync?.enabled)return ServerSync.remove(key);await ready;return new Promise((resolve,reject)=>{const t=db.transaction('data','readwrite');t.objectStore('data').delete(key);t.oncomplete=resolve;t.onerror=()=>reject(t.error);t.onabort=()=>reject(t.error)})}
+function save(){const where=window.ServerSync?.enabled?'Sunucuya kaydedildi':'Kaydedildi';const tail=window.ServerSync?.enabled?' · Tüm cihazlarında eşitlendi.':' · Bu tarayıcıda saklanır.';return write('state',state).then(()=>status(where+' · '+new Date().toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'})+tail)).catch(e=>{status('Kayıt başarısız: '+(window.ServerSync?.enabled?e.message:'tarayıcı depolama alanını kontrol et.'));throw e})}
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text)e.textContent=text;return e}
 function button(text,fn,cls=''){const b=el('button',cls,text);b.onclick=fn;return b}
 function picture(src){const img=el('img');img.src=src;img.alt='PDF üzerinde işaretlenen bölüm';return img}
@@ -206,7 +207,7 @@ document.addEventListener('pointerup',e=>{
  state.notes.unshift({id:crypto.randomUUID(),sources:segments.map(s=>({key:s.p.key,strokeId:s.strokeId,page:s.p.page,top:s.top})),file:segments[0].p.file,page:segments.length===1?segments[0].p.page:segments[0].p.page+'–'+segments.at(-1).p.page,text:segments.map(s=>s.text).join('\n\n'),kind:'highlight',color:selectionColor,image:combined.toDataURL('image/png')});selection.removeAllRanges();render();save().catch(()=>{});
 });
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(activeGeneration||window.Exams?.busy||pdfLoading){status('Önce devam eden işlemi bitir veya durdur.');e.target.value='';return}try{const bytes=await f.arrayBuffer();if(await openPDF(bytes,f.name))await write('pdf',{bytes,name:f.name})}catch(err){status('PDF açılamadı: '+(err.name==='InvalidPDFException'?'Dosya geçerli bir PDF değil veya bozulmuş. Mevcut çalışma korundu.':err.message))}finally{e.target.value=''}};
-async function initializeVersion(){await ready;await write('workspaceVersion','v23')}
+async function initializeVersion(){if(!window.ServerSync?.enabled)await ready;await write('workspaceVersion','v23')}
 async function saveNow(){
  const b=$('saveNow');if(!b||b.disabled)return;b.disabled=true;
  try{const focused=document.activeElement;if(focused?.matches?.('textarea,[contenteditable]'))focused.dispatchEvent(new Event('input',{bubbles:true}));await save();b.textContent='Kaydedildi ✓';setTimeout(()=>{b.textContent='Kaydet'},1600)}
@@ -219,7 +220,21 @@ $('restoreReset').onclick=async()=>{try{
  const backup=await read('resetBackup');if(!backup)return;
  if(!confirm('Önceki çalışma geri getirilecek. Şu anki çalışma da geri dönüş için saklanacak. Devam edilsin mi?'))return;
  const current={state:structuredClone(state),pdf:await read('pdf'),'exams-v1':await read('exams-v1')||[]};
- await new Promise((resolve,reject)=>{const t=db.transaction('data','readwrite'),s=t.objectStore('data');s.put(backup.state||{notes:[],cards:[],strokes:{}},'state');if(backup.pdf)s.put(backup.pdf,'pdf');else s.delete('pdf');s.put(backup['exams-v1']||[],'exams-v1');s.put(current,'resetBackup');t.oncomplete=resolve;t.onerror=()=>reject(t.error);t.onabort=()=>reject(t.error)});location.reload();
+ await write('state',backup.state||{notes:[],cards:[],strokes:{},takenNotes:[]});if(backup.pdf)await write('pdf',backup.pdf);else await removeKey('pdf');await write('exams-v1',backup['exams-v1']||[]);await write('resetBackup',current);location.reload();
  }catch(e){status('Geri yükleme başarısız: '+e.message)}};
-(async()=>{try{await initializeVersion();resetBackupAvailable=!!await read('resetBackup');state=await read('state')||state;state.takenNotes??=[];render();const pdf=await read('pdf');if(pdf)await openPDF(pdf.bytes,pdf.name)}catch(e){render();status('Kayıtlı veriler açılamadı: '+e.message)}})();
+async function loadWorkspace(remote){
+ const nextState=await read('state');
+ if(nextState){state=nextState;state.takenNotes??=[]}
+ resetBackupAvailable=!!await read('resetBackup');render();
+ const pdf=await read('pdf');
+ if(pdf&&(!remote||pdf.name!==pdfName)){await openPDF(pdf.bytes,pdf.name)}
+ else if(remote){for(const p of pageLayers.values())p.redraw()}
+ if(remote)status('Sunucudan güncel veriler yüklendi.');
+}
+(async()=>{try{
+ const onServer=await window.ServerSync?.init?.();
+ if(onServer){window.ServerSync.onRemoteUpdate(async()=>{if(activeGeneration||window.Exams?.busy||pdfLoading||selecting)return;if(document.activeElement?.matches?.('textarea,[contenteditable]'))return;await loadWorkspace(true)})}
+ await initializeVersion();await loadWorkspace(false);
+ if(onServer&&!pdfDoc)status('Sunucu bağlantısı hazır · Tüm cihazlarda otomatik eşitlenir.');
+}catch(e){render();status('Kayıtlı veriler açılamadı: '+e.message)}})();
 try{document.modelContext?.registerTool({name:'list_notes',description:'Read saved study notes and card counts.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,untrustedContentHint:true},execute:()=>({notes:state.notes.map(({id,text,page,file})=>({id,text,page,file})),cards:state.cards.length})})}catch{}
