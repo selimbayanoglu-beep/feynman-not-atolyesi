@@ -51,8 +51,52 @@
  window.Layout={show(i){if(mode==='wide')return;tab=i;layout();persist()},get mode(){return mode}};
  addEventListener('resize',layout);layout();
  const controls=el('div','tools pdf-zoom'),value=el('output');value.setAttribute('aria-label','PDF yakınlaştırma oranı');
- function applyZoom(){const css=getComputedStyle(panel),available=Math.max(1,panel.clientWidth-parseFloat(css.paddingLeft)-parseFloat(css.paddingRight));if(panel.clientWidth>0){const w=available*zoom/100,ml=Math.round((available-w)/2)+'px';for(const paper of panel.querySelectorAll('.paper')){paper.style.width=w+'px';paper.style.marginLeft=ml}}panel.scrollLeft=0;value.textContent=zoom+'%';minus.disabled=zoom<=50;plus.disabled=zoom>=300}
- function change(next){const old=zoom;zoom=clamp(50,300,next);const top=panel.scrollTop;applyZoom();panel.scrollTop=top*zoom/old;panel.scrollLeft=0;persist()}
+ const wrap=panel.parentElement,hScrub=$('pdfHScrubber'),hThumb=hScrub?.querySelector('.pdf-hthumb');
+ let panX=0,hDragging=false,hDragOff=0;
+ function applyZoom(){
+  const css=getComputedStyle(panel),available=Math.max(1,panel.clientWidth-parseFloat(css.paddingLeft)-parseFloat(css.paddingRight));
+  const w=available*zoom/100,overflow=Math.max(0,w-available),maxPan=overflow/2;
+  panX=clamp(-maxPan,maxPan,panX);
+  if(panel.clientWidth>0){
+   const ml=Math.round((available-w)/2-panX)+'px';
+   for(const paper of panel.querySelectorAll('.paper')){paper.style.width=w+'px';paper.style.marginLeft=ml}
+  }
+  const hasH=overflow>2&&panel.querySelectorAll('.paper').length>0;
+  wrap?.classList.toggle('has-hscroll',hasH);
+  if(hScrub&&hThumb){
+   hScrub.hidden=!hasH;
+   if(hasH){
+    const trackW=Math.max(1,hScrub.clientWidth-6),thumbW=Math.max(48,Math.min(trackW,Math.round((available/w)*trackW))),maxLeft=Math.max(1,trackW-thumbW);
+    const ratio=(panX+maxPan)/Math.max(1,overflow);
+    hThumb.style.width=thumbW+'px';hThumb.style.left=(3+Math.round(ratio*maxLeft))+'px';
+   }
+  }
+  panel.scrollLeft=0;value.textContent=zoom+'%';minus.disabled=zoom<=50;plus.disabled=zoom>=300;
+ }
+ function panFromPointer(clientX){
+  const css=getComputedStyle(panel),available=Math.max(1,panel.clientWidth-parseFloat(css.paddingLeft)-parseFloat(css.paddingRight));
+  const w=available*zoom/100,overflow=Math.max(0,w-available),maxPan=overflow/2;
+  if(overflow<=0)return;
+  const r=hScrub.getBoundingClientRect(),thumbW=hThumb.offsetWidth,trackW=Math.max(1,r.width-6),maxLeft=Math.max(1,trackW-thumbW);
+  const x=clamp(0,maxLeft,clientX-r.left-3-hDragOff);
+  panX=(x/maxLeft)*overflow-maxPan;
+  applyZoom();
+ }
+ if(hScrub){
+  hScrub.addEventListener('pointerdown',e=>{
+   if(e.pointerType==='mouse'&&e.button!==0)return;
+   e.preventDefault();hDragging=true;hScrub.classList.add('dragging');
+   const tr=hThumb.getBoundingClientRect();
+   hDragOff=(e.clientX>=tr.left&&e.clientX<=tr.right)?(e.clientX-tr.left):(tr.width/2);
+   hScrub.setPointerCapture(e.pointerId);
+   panFromPointer(e.clientX);
+  });
+  hScrub.addEventListener('pointermove',e=>{if(!hDragging)return;e.preventDefault();panFromPointer(e.clientX)});
+  const stopH=()=>{if(!hDragging)return;hDragging=false;hScrub.classList.remove('dragging')};
+  hScrub.addEventListener('pointerup',stopH);hScrub.addEventListener('pointercancel',stopH);hScrub.addEventListener('lostpointercapture',stopH);
+  hScrub.addEventListener('dblclick',()=>{panX=0;applyZoom()});
+ }
+ function change(next){const old=zoom;zoom=clamp(50,300,next);if(zoom<=100)panX=0;const top=panel.scrollTop;applyZoom();panel.scrollTop=top*zoom/old;panel.scrollLeft=0;persist()}
  const minus=button('−',()=>change(zoom-25)),plus=button('+',()=>change(zoom+25)),fit=button('Sığdır',()=>change(100));minus.setAttribute('aria-label','PDF küçült');plus.setAttribute('aria-label','PDF büyüt');minus.title='PDF küçült';plus.title='PDF büyüt';controls.append(minus,value,plus,fit);document.querySelector('[aria-label="Fosforlu kalem rengi"]').after(controls);
  let zoomRaf=0;const scheduleZoom=()=>{cancelAnimationFrame(zoomRaf);zoomRaf=requestAnimationFrame(applyZoom)};
  new ResizeObserver(scheduleZoom).observe(panel);new MutationObserver(scheduleZoom).observe(panel,{childList:true});applyZoom();
