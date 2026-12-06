@@ -51,7 +51,7 @@
  window.Layout={show(i){if(mode==='wide')return;tab=i;layout();persist()},get mode(){return mode}};
  addEventListener('resize',layout);layout();
  const controls=el('div','tools pdf-zoom'),value=el('output');value.setAttribute('aria-label','PDF yakınlaştırma oranı');
- function applyZoom(){const css=getComputedStyle(panel),available=Math.max(1,panel.clientWidth-parseFloat(css.paddingLeft)-parseFloat(css.paddingRight));if(panel.clientWidth>0)for(const paper of panel.querySelectorAll('.paper'))paper.style.width=available*zoom/100+'px';panel.scrollLeft=0;value.textContent=zoom+'%';minus.disabled=zoom<=50;plus.disabled=zoom>=300}
+ function applyZoom(){const css=getComputedStyle(panel),available=Math.max(1,panel.clientWidth-parseFloat(css.paddingLeft)-parseFloat(css.paddingRight));if(panel.clientWidth>0){const w=available*zoom/100,ml=Math.round((available-w)/2)+'px';for(const paper of panel.querySelectorAll('.paper')){paper.style.width=w+'px';paper.style.marginLeft=ml}}panel.scrollLeft=0;value.textContent=zoom+'%';minus.disabled=zoom<=50;plus.disabled=zoom>=300}
  function change(next){const old=zoom;zoom=clamp(50,300,next);const top=panel.scrollTop;applyZoom();panel.scrollTop=top*zoom/old;panel.scrollLeft=0;persist()}
  const minus=button('−',()=>change(zoom-25)),plus=button('+',()=>change(zoom+25)),fit=button('Sığdır',()=>change(100));minus.setAttribute('aria-label','PDF küçült');plus.setAttribute('aria-label','PDF büyüt');minus.title='PDF küçült';plus.title='PDF büyüt';controls.append(minus,value,plus,fit);document.querySelector('[aria-label="Fosforlu kalem rengi"]').after(controls);
  let zoomRaf=0;const scheduleZoom=()=>{cancelAnimationFrame(zoomRaf);zoomRaf=requestAnimationFrame(applyZoom)};
