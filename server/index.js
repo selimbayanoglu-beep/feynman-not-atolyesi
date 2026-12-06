@@ -378,12 +378,17 @@ async function handleStatic(req, res, url) {
       return res.end('Not found');
     }
     const ext = path.extname(resolved).toLowerCase();
-    const cache = ext === '.html' || ext === '.js' ? 'no-cache' : 'public, max-age=86400';
-    res.writeHead(200, {
+    const noStore = ext === '.html' || ext === '.js' || ext === '.css' || ext === '.webmanifest';
+    const headers = {
       'Content-Type': MIME[ext] || 'application/octet-stream',
       'Content-Length': stat.size,
-      'Cache-Control': cache,
-    });
+      'Cache-Control': noStore ? 'no-store, no-cache, must-revalidate' : 'public, max-age=86400',
+    };
+    if (noStore) {
+      headers['Pragma'] = 'no-cache';
+      headers['Expires'] = '0';
+    }
+    res.writeHead(200, headers);
     if (req.method === 'HEAD') return res.end();
     fs.createReadStream(resolved).pipe(res);
   } catch (e) {
