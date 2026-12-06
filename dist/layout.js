@@ -52,16 +52,16 @@
  addEventListener('resize',layout);layout();
  const controls=el('div','tools pdf-zoom'),value=el('output');value.setAttribute('aria-label','PDF yakınlaştırma oranı');
  const wrap=panel.parentElement,stage=$('pagesStage')||panel,hScrub=$('pdfHScrubber'),hThumb=hScrub?.querySelector('.pdf-hthumb');
- let panRatio=0.5,lockedX=0,hDragging=false,hDragOff=0,touchLock=false;
- function syncHThumb(){
-  const maxX=Math.max(0,panel.scrollWidth-panel.clientWidth);
+ let panRatio=0.5,hDragging=false,hDragOff=0;
+ function syncHThumb(maxX,offsetX){
+  const totalW=stage.offsetWidth||panel.clientWidth;
   const hasH=maxX>2&&stage.querySelectorAll('.paper').length>0;
   wrap?.classList.toggle('has-hscroll',hasH);
   if(hScrub&&hThumb){
    hScrub.hidden=!hasH;
    if(hasH){
-    const trackW=Math.max(1,hScrub.clientWidth-6),thumbW=Math.max(48,Math.min(trackW,Math.round((panel.clientWidth/panel.scrollWidth)*trackW))),maxLeft=Math.max(1,trackW-thumbW);
-    const ratio=clamp(0,1,panel.scrollLeft/maxX);
+    const trackW=Math.max(1,hScrub.clientWidth-6),thumbW=Math.max(48,Math.min(trackW,Math.round((panel.clientWidth/totalW)*trackW))),maxLeft=Math.max(1,trackW-thumbW);
+    const ratio=clamp(0,1,offsetX/maxX);
     hThumb.style.width=thumbW+'px';hThumb.style.left=(3+Math.round(ratio*maxLeft))+'px';
    }
   }
@@ -71,19 +71,25 @@
   if(panel.clientWidth>0){
    for(const paper of stage.querySelectorAll('.paper')){paper.style.width=w+'px';paper.style.marginLeft='auto';paper.style.marginRight='auto'}
   }
-  const maxX=Math.max(0,panel.scrollWidth-panel.clientWidth);
-  if(zoom<=100||maxX<=2){panRatio=0.5;lockedX=0;panel.scrollLeft=0}
-  else{lockedX=Math.round(panRatio*maxX);panel.scrollLeft=lockedX}
-  syncHThumb();
+  const maxX=Math.max(0,(stage.offsetWidth||panel.clientWidth)-panel.clientWidth);
+  let offsetX=0;
+  if(zoom<=100||maxX<=2){panRatio=0.5;offsetX=0}
+  else{offsetX=Math.round(panRatio*maxX)}
+  stage.style.transform=offsetX?`translateX(${-offsetX}px)`:'';
+  panel.scrollLeft=0;
+  syncHThumb(maxX,offsetX);
   value.textContent=zoom+'%';minus.disabled=zoom<=50;plus.disabled=zoom>=300;
  }
  function panFromPointer(clientX){
-  const maxX=Math.max(0,panel.scrollWidth-panel.clientWidth);
+  const maxX=Math.max(0,(stage.offsetWidth||panel.clientWidth)-panel.clientWidth);
   if(maxX<=0)return;
   const r=hScrub.getBoundingClientRect(),thumbW=hThumb.offsetWidth,trackW=Math.max(1,r.width-6),maxLeft=Math.max(1,trackW-thumbW);
   const x=clamp(0,maxLeft,clientX-r.left-3-hDragOff);
-  panRatio=x/maxLeft;lockedX=Math.round(panRatio*maxX);panel.scrollLeft=lockedX;
-  syncHThumb();
+  panRatio=x/maxLeft;
+  const offsetX=Math.round(panRatio*maxX);
+  stage.style.transform=offsetX?`translateX(${-offsetX}px)`:'';
+  panel.scrollLeft=0;
+  syncHThumb(maxX,offsetX);
  }
  if(hScrub){
   hScrub.addEventListener('pointerdown',e=>{
@@ -99,13 +105,7 @@
   hScrub.addEventListener('pointerup',stopH);hScrub.addEventListener('pointercancel',stopH);hScrub.addEventListener('lostpointercapture',stopH);
   hScrub.addEventListener('dblclick',()=>{panRatio=0.5;applyZoom()});
  }
- // Dokunmatik kaydırmada yatay sapmayı kilitle; yatay konum yalnızca alt çubuktan kontrol edilir
- panel.addEventListener('touchstart',()=>{touchLock=true;panel.scrollLeft=lockedX},{passive:true});
- panel.addEventListener('touchend',()=>{setTimeout(()=>{touchLock=false},150)},{passive:true});
- panel.addEventListener('scroll',()=>{
-  if(touchLock&&!hDragging&&Math.abs(panel.scrollLeft-lockedX)>1){panel.scrollLeft=lockedX}
-  else if(!hDragging){const maxX=Math.max(0,panel.scrollWidth-panel.clientWidth);if(maxX>2){lockedX=panel.scrollLeft;panRatio=lockedX/maxX;syncHThumb()}}
- },{passive:true});
+ panel.addEventListener('scroll',()=>{if(panel.scrollLeft!==0)panel.scrollLeft=0},{passive:true});
  function change(next){const old=zoom;zoom=clamp(50,300,next);if(zoom<=100)panRatio=0.5;const top=panel.scrollTop;applyZoom();panel.scrollTop=top*zoom/old;persist()}
  const minus=button('−',()=>change(zoom-5)),plus=button('+',()=>change(zoom+5)),fit=button('Sığdır',()=>change(100));minus.setAttribute('aria-label','PDF küçült');plus.setAttribute('aria-label','PDF büyüt');minus.title='PDF küçült (-%5)';plus.title='PDF büyüt (+%5)';controls.append(minus,value,plus,fit);document.querySelector('[aria-label="Fosforlu kalem rengi"]').after(controls);
  let zoomRaf=0;const scheduleZoom=()=>{cancelAnimationFrame(zoomRaf);zoomRaf=requestAnimationFrame(applyZoom)};
