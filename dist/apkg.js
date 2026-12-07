@@ -23,9 +23,9 @@
 
  const srcLabel = el('label', '', 'Hangi notlar aktarılsın?');
  const srcSelect = el('select');
- const optTaken = el('option', '', '03 Notlarım'); optTaken.value = 'taken';
- const optNotes = el('option', '', '02 Notlarım'); optNotes.value = 'notes';
- srcSelect.append(optTaken, optNotes);
+ const optAll = el('option', '', 'Tüm notlarım'); optAll.value = 'all';
+ const optStar = el('option', '', '★ Seçilenler'); optStar.value = 'starred';
+ srcSelect.append(optAll, optStar);
  srcLabel.append(srcSelect);
 
  const modeLabel = el('label', '', 'Kart oluşturma yöntemi');
@@ -55,17 +55,17 @@
  let busy = false, controller = null;
 
  function refreshCounts() {
-  const takenCount = (state.takenNotes || []).length;
-  const notesCount = (state.notes || []).length;
-  optTaken.textContent = `03 Notlarım (${takenCount} not)`;
-  optNotes.textContent = `02 Notlarım (${notesCount} not)`;
-  if (!takenCount && notesCount) srcSelect.value = 'notes';
-  else if (takenCount) srcSelect.value = 'taken';
+  const allNotes = state.notes || [];
+  const starredCount = allNotes.filter(n => n.starred).length;
+  optAll.textContent = `Tüm notlarım (${allNotes.length} not)`;
+  optStar.textContent = `★ Seçilenler (${starredCount} not)`;
+  srcSelect.value = starredCount ? 'starred' : 'all';
   updateInfo();
  }
 
  function getSelectedNotes() {
-  return srcSelect.value === 'taken' ? (state.takenNotes || []) : (state.notes || []);
+  const allNotes = state.notes || [];
+  return srcSelect.value === 'starred' ? allNotes.filter(n => n.starred) : allNotes;
  }
 
  function updateInfo() {

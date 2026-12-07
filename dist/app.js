@@ -72,32 +72,30 @@ function recoverNoteLinks(){
   }p.redraw();
  }if(changed){save().catch(()=>{});render()}
 }
-async function takeNote(id){
- const n=state.notes.find(n=>n.id===id);if(!n)return;state.takenNotes??=[];
- if(state.takenNotes.some(t=>t.noteId===id)){status('Bu not zaten 03 Notlarım sütununda.');return}
- const text=(n.text||'').trim();
- state.takenNotes.push({id:crypto.randomUUID(),noteId:id,text,color:inkColors[n.color]?n.color:'yellow',image:text?'':(n.image||''),file:n.file,page:n.page,createdAt:Date.now()});
- render();const list=$('taken');list.scrollTop=list.scrollHeight;
- try{await save();status('Not, 03 Notlarım sütununun sonuna eklendi.')}catch{}
+function mergeLegacyTakenNotes(){
+ if(!Array.isArray(state.takenNotes)||!state.takenNotes.length)return false;
+ for(const t of state.takenNotes){
+  const match=t.noteId&&state.notes.find(n=>n.id===t.noteId);
+  if(match){if(t.text)match.text=t.text;if(t.color)match.color=t.color;match.starred=true}
+  else{state.notes.push({id:t.id||crypto.randomUUID(),sources:[],file:t.file||'',page:t.page||'',text:t.text||'',kind:'highlight',color:t.color||'yellow',image:t.image||'',starred:true})}
+ }
+ state.takenNotes=[];
+ return true;
 }
-async function deleteTaken(t){state.takenNotes=(state.takenNotes||[]).filter(x=>x!==t);render();try{await save();status('Not, 03 Notlarım sütunundan silindi. 02’deki orijinal not yerinde duruyor.')}catch{}}
-function renderTaken(){
- const list=$('taken'),items=state.takenNotes||[];$('takenCount').textContent=items.length;list.replaceChildren();
- if(!items.length){list.append(el('div','empty','02 Notlarım’daki bir notun altındaki “Not al” düğmesine bas. Notlar burada alt alta birikir.'));return}
- items.forEach(t=>{
-  const box=el('article','taken-note');box.style.setProperty('--note-color',inkColors[t.color]||inkColors.yellow);
-  box.append(el('div','meta',(t.file||'')+(t.page?' · Sayfa '+t.page:'')));
-  if(t.image)box.append(picture(t.image));
-  const body=el('div','taken-text');try{body.contentEditable='plaintext-only'}catch{}if(body.contentEditable!=='plaintext-only')body.contentEditable='true';
-  body.textContent=t.text;body.setAttribute('role','textbox');body.setAttribute('aria-multiline','true');body.setAttribute('aria-label','Not metni');body.dataset.placeholder='Not metni';
-  body.oninput=()=>{t.text=body.innerText.replace(/\n$/,'');save().catch(()=>{})};box.append(body);
-  const actions=el('div','actions'),source=state.notes.find(n=>n.id===t.noteId);
-  if(source)actions.append(button('PDF’te göster',()=>jumpToNote(source)));
-  actions.append(button('Sil',()=>deleteTaken(t),'danger'));box.append(actions);list.append(box);
- });
-}
-function render(){ refreshMarkControls();renderTaken();$('noteCount').textContent=state.notes.length;if($('cardCount'))$('cardCount').textContent=state.cards.length;$('notes').replaceChildren();if($('cards'))$('cards').replaceChildren();if(!state.notes.length)$('notes').append(el('div','empty','PDF’te çizdiğin bölümler burada birikir.'));
-state.notes.forEach(n=>{const box=el('article','note');box.append(el('div','meta',n.file+' · Sayfa '+n.page));if(n.image)box.append(picture(n.image));box.onclick=e=>{if(!e.target.closest('button,textarea'))jumpToNote(n)};const go=box.querySelector('img')||box;go.tabIndex=0;go.setAttribute('role','button');go.setAttribute('aria-label','PDF’te bu bölüme git');go.style.cursor='pointer';go.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();jumpToNote(n)}};const t=el('textarea');t.value=n.text;t.disabled=generating.has(n.id);t.placeholder='İstersen bu görsele bir not ekle.';t.setAttribute('aria-label','Not metni');t.oninput=()=>{n.text=t.value;save().catch(()=>{})};box.append(t);const actions=el('div','actions');const taken=(state.takenNotes||[]).some(t=>t.noteId===n.id),take=button(taken?'Not alındı ✓':'Not al',()=>takeNote(n.id),'primary');take.disabled=taken;take.title=taken?'Bu not 03 Notlarım sütununda':'Bu notu 03 Notlarım sütununun sonuna ekle';actions.append(take,button('Sil',()=>deleteNote(n),'danger'));box.append(actions);$('notes').append(box)});}
+function render(){ refreshMarkControls();$('noteCount').textContent=state.notes.length;if($('cardCount'))$('cardCount').textContent=state.cards.length;$('notes').replaceChildren();if($('cards'))$('cards').replaceChildren();if(!state.notes.length)$('notes').append(el('div','empty','PDF’te çizdiğin bölümler burada renkli not olarak alt alta birikir.'));
+state.notes.forEach(n=>{
+ const box=el('article','taken-note');box.style.setProperty('--note-color',inkColors[n.color]||inkColors.yellow);
+ box.append(el('div','meta',(n.file||'')+(n.page?' · Sayfa '+n.page:'')));
+ if(!(n.text||'').trim()&&n.image)box.append(picture(n.image));
+ const body=el('div','taken-text');try{body.contentEditable='plaintext-only'}catch{}if(body.contentEditable!=='plaintext-only')body.contentEditable='true';
+ body.textContent=n.text||'';body.setAttribute('role','textbox');body.setAttribute('aria-multiline','true');body.setAttribute('aria-label','Not metni');body.dataset.placeholder='Not metni';
+ body.oninput=()=>{n.text=body.innerText.replace(/\n$/,'');save().catch(()=>{})};box.append(body);
+ const actions=el('div','actions');
+ const star=button(n.starred?'★ Seçili':'☆ Seç',()=>{n.starred=!n.starred;render();save().catch(()=>{})},'star-btn');
+ star.setAttribute('aria-pressed',String(!!n.starred));star.title='Oku / PDF veya Anki için seç';
+ actions.append(star,button('PDF’te göster',()=>jumpToNote(n)),button('Sil',()=>deleteNote(n),'danger'));
+ box.append(actions);$('notes').append(box);
+});}
 async function getPDFText(number){
  if(!pdfDoc)throw Error('Önce PDF yükle.');
  const page=await pdfDoc.getPage(number),content=await page.getTextContent();
@@ -203,7 +201,7 @@ document.addEventListener('pointerup',e=>{
  }
  if(!segments.length)return;
  const combined=document.createElement('canvas');combined.width=Math.max(...segments.map(s=>s.crop.width));combined.height=segments.reduce((h,s)=>h+s.crop.height+12,0)-12;const ctx=combined.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,combined.width,combined.height);let y=0;segments.forEach(s=>{ctx.drawImage(s.crop,0,y);y+=s.crop.height+12});
- state.notes.unshift({id:crypto.randomUUID(),sources:segments.map(s=>({key:s.p.key,strokeId:s.strokeId,page:s.p.page,top:s.top})),file:segments[0].p.file,page:segments.length===1?segments[0].p.page:segments[0].p.page+'–'+segments.at(-1).p.page,text:segments.map(s=>s.text).join('\n\n'),kind:'highlight',color:selectionColor,image:combined.toDataURL('image/png')});selection.removeAllRanges();render();save().catch(()=>{});
+ state.notes.push({id:crypto.randomUUID(),sources:segments.map(s=>({key:s.p.key,strokeId:s.strokeId,page:s.p.page,top:s.top})),file:segments[0].p.file,page:segments.length===1?segments[0].p.page:segments[0].p.page+'–'+segments.at(-1).p.page,text:segments.map(s=>s.text).join('\n\n'),kind:'highlight',color:selectionColor,image:combined.toDataURL('image/png')});selection.removeAllRanges();render();const nList=$('notes');if(nList)nList.scrollTop=nList.scrollHeight;save().catch(()=>{});
 });
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(activeGeneration||window.Exams?.busy||pdfLoading){status('Önce devam eden işlemi bitir veya durdur.');e.target.value='';return}try{const bytes=await f.arrayBuffer();if(await openPDF(bytes,f.name))await write('pdf',{bytes,name:f.name})}catch(err){status('PDF açılamadı: '+(err.name==='InvalidPDFException'?'Dosya geçerli bir PDF değil veya bozulmuş. Mevcut çalışma korundu.':err.message))}finally{e.target.value=''}};
 async function initializeVersion(){if(!window.ServerSync?.enabled)await ready;await write('workspaceVersion','v23')}
@@ -223,7 +221,7 @@ $('restoreReset').onclick=async()=>{try{
  }catch(e){status('Geri yükleme başarısız: '+e.message)}};
 async function loadWorkspace(remote){
  const nextState=await read('state');
- if(nextState){state=nextState;state.takenNotes??=[]}
+ if(nextState){state=nextState;state.takenNotes??=[];if(mergeLegacyTakenNotes())save().catch(()=>{})}
  resetBackupAvailable=!!await read('resetBackup');render();
  const pdf=await read('pdf');
  if(pdf&&(!remote||pdf.name!==pdfName)){await openPDF(pdf.bytes,pdf.name)}

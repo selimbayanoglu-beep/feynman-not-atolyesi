@@ -1,8 +1,8 @@
 (() => {
  // Yerleşim modları: geniş ekran (4 sütun), bölünmüş (tablet dikey: PDF + seçili sütun), tek sütun (telefon).
  const main=document.querySelector('main'),sections=[...main.querySelectorAll(':scope>section')],panel=$('pages'),tabs=[...document.querySelectorAll('#tabs [data-tab]')];
- const count=sections.length,defaults=[54,23,23],clamp=(min,max,v)=>Math.max(min,Math.min(max,v)),STORAGE_KEY='not-atolyesi-layout-v3';
- let widths=[...defaults],zoom=100,split=68,tab=1,mode='wide',pdfExpanded=false;
+ const count=sections.length,defaults=[66,34],clamp=(min,max,v)=>Math.max(min,Math.min(max,v)),STORAGE_KEY='not-atolyesi-layout-v4';
+ let widths=[...defaults],zoom=100,split=68,tab=0,mode='wide',pdfExpanded=false;
  try{const p=JSON.parse(localStorage.getItem(STORAGE_KEY));
   if(p?.widths?.length===count&&p.widths.every(n=>Number.isFinite(n)&&n>=8)&&Math.abs(p.widths.reduce((a,b)=>a+b,0)-100)<.1)widths=p.widths;
   if(Number.isFinite(p?.zoom))zoom=clamp(50,300,p.zoom);
@@ -11,7 +11,6 @@
  }catch{}
  function persist(){try{localStorage.setItem(STORAGE_KEY,JSON.stringify({widths,zoom,split,tab}))}catch{}}
  const currentMode=()=>innerWidth<=700?'single':innerWidth<=1200?'split':'wide';
- const visibleTab=()=>mode==='split'&&tab===0?1:tab;
  const handles=[];
  const expandBtn=$('expandPdf');
  function layout(){
@@ -23,16 +22,16 @@
    main.style.gridTemplateColumns='minmax(0,1fr)';
    return;
   }
-  const active=visibleTab();
-  sections.forEach((s,i)=>s.classList.toggle('pane-hidden',mode==='single'?i!==active:mode==='split'?i!==0&&i!==active:false));
-  handles.forEach((h,i)=>{h.hidden=mode==='single'||(mode==='split'&&i>0);h.setAttribute('aria-valuenow',Math.round(mode==='split'?split:widths[i]))});
-  tabs.forEach(b=>{const i=Number(b.dataset.tab);b.hidden=mode==='split'&&i===0;b.setAttribute('aria-selected',String(i===active));b.tabIndex=i===active?0:-1});
+  const active=clamp(0,count-1,tab);
+  sections.forEach((s,i)=>s.classList.toggle('pane-hidden',mode==='single'?i!==active:false));
+  handles.forEach((h,i)=>{h.hidden=mode==='single';h.setAttribute('aria-valuenow',Math.round(mode==='split'?split:widths[i]))});
+  tabs.forEach(b=>{const i=Number(b.dataset.tab);b.setAttribute('aria-selected',String(i===active));b.tabIndex=i===active?0:-1});
   if(mode==='wide')main.style.gridTemplateColumns=widths.map(w=>`minmax(0,${w}fr)`).join(' 10px ');
   else if(mode==='split')main.style.gridTemplateColumns=`minmax(0,${split}fr) 12px minmax(0,${100-split}fr)`;
   else main.style.gridTemplateColumns='minmax(0,1fr)';
  }
  if(expandBtn)expandBtn.onclick=()=>{pdfExpanded=!pdfExpanded;layout()};
- const labels=['PDF ve notlar genişliği','Notlar ve Notlarım genişliği'];
+ const labels=['PDF ve notlar genişliği'];
  for(let i=0;i<count-1;i++){
   const h=el('div','column-handle');h.tabIndex=0;h.setAttribute('role','separator');h.setAttribute('aria-orientation','vertical');h.setAttribute('aria-label',labels[i]||'Sütun genişliği');h.setAttribute('aria-valuemin','8');h.setAttribute('aria-valuemax','84');main.insertBefore(h,sections[i+1]);handles.push(h);
   const adjust=(start,delta)=>{

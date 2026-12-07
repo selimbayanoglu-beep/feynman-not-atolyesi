@@ -3,8 +3,8 @@
  const colorBg = { yellow: '#fff7c2', green: '#d7f7df', red: '#ffdce0', blue: '#dcecff' };
  const colorBar = { yellow: '#e6c200', green: '#2fb858', red: '#e04f58', blue: '#3b82f6' };
 
- // 03 Notlarım başlığına "Oku / PDF" düğmesi ekle
- const heading = $('takenCount')?.closest('.heading');
+ // 02 Notlarım başlığına "Oku / PDF" düğmesi ekle
+ const heading = $('noteCount')?.closest('.heading');
  const h2 = heading?.querySelector('h2');
  if (!h2) return;
 
@@ -32,12 +32,12 @@
 
  const filterBar = el('div', 'reader-filters');
  const filterButtons = new Map();
- for (const [key, label] of [['all', 'Tümü'], ['yellow', 'Sarı'], ['green', 'Yeşil'], ['red', 'Kırmızı'], ['blue', 'Mavi']]) {
+ for (const [key, label] of [['all', 'Tümü'], ['starred', '★ Seçilenler'], ['yellow', 'Sarı'], ['green', 'Yeşil'], ['red', 'Kırmızı'], ['blue', 'Mavi']]) {
   const b = button(label, () => { filterColor = key; renderList(); });
   if (key !== 'all') {
    const dot = el('span', 'reader-dot');
-   dot.style.background = inkColors[key];
-   b.prepend(dot);
+   dot.style.background = inkColors[key] || '#f2c200';
+   if (key !== 'starred') b.prepend(dot);
   }
   filterButtons.set(key, b);
   filterBar.append(b);
@@ -53,8 +53,10 @@
  document.body.append(dialog);
 
  function filteredItems() {
-  const items = state.takenNotes || [];
-  return filterColor === 'all' ? items : items.filter(t => (t.color || 'yellow') === filterColor);
+  const items = state.notes || [];
+  if (filterColor === 'all') return items;
+  if (filterColor === 'starred') return items.filter(t => t.starred);
+  return items.filter(t => (t.color || 'yellow') === filterColor);
  }
 
  function renderList() {
@@ -62,9 +64,10 @@
   const items = filteredItems();
   pdfBtn.disabled = !items.length;
   printBtn.disabled = !items.length;
+  const suffix = filterColor === 'all' ? '' : filterColor === 'starred' ? ' (★ Seçilenler)' : ' (' + colorNames[filterColor] + ')';
   msg.textContent = items.length
-   ? `${items.length} not listeleniyor${filterColor === 'all' ? '' : ' (' + colorNames[filterColor] + ')'}.`
-   : 'Bu filtrede henüz not yok. 02 Notlarım’dan “Not al” düğmesine basarak ekleyebilirsin.';
+   ? `${items.length} not listeleniyor${suffix}.`
+   : 'Bu filtrede henüz not yok. PDF’te çizerek veya “☆ Seç” düğmesiyle ekleyebilirsin.';
   listEl.replaceChildren();
   items.forEach(t => {
    const c = inkColors[t.color] ? t.color : 'yellow';
@@ -73,7 +76,7 @@
    card.style.setProperty('--bg', colorBg[c]);
    const meta = [t.file, t.page ? 'Sayfa ' + t.page : ''].filter(Boolean).join(' · ');
    if (meta) card.append(el('div', 'meta', meta));
-   if (t.image) card.append(picture(t.image));
+   if (!(t.text || '').trim() && t.image) card.append(picture(t.image));
    if (t.text) card.append(el('div', 'reader-text', t.text));
    listEl.append(card);
   });
@@ -93,7 +96,7 @@
   const cardsHtml = items.map(t => {
    const c = inkColors[t.color] ? t.color : 'yellow';
    const meta = [t.file, t.page ? 'Sayfa ' + t.page : ''].filter(Boolean).join(' · ');
-   return `<article class="c" style="border-left-color:${colorBar[c]};background:${colorBg[c]}">${meta ? `<div class="m">${esc(meta)}</div>` : ''}${t.image ? `<img src="${t.image}">` : ''}${t.text ? `<div class="t">${esc(t.text)}</div>` : ''}</article>`;
+   return `<article class="c" style="border-left-color:${colorBar[c]};background:${colorBg[c]}">${meta ? `<div class="m">${esc(meta)}</div>` : ''}${!(t.text || '').trim() && t.image ? `<img src="${t.image}">` : ''}${t.text ? `<div class="t">${esc(t.text)}</div>` : ''}</article>`;
   }).join('');
   w.document.write(`<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Notlarım</title><style>body{font:15px/1.6 -apple-system,system-ui,sans-serif;color:#18233b;max-width:740px;margin:24px auto;padding:0 16px}h1{font-size:20px;margin:0 0 14px}.c{border:1px solid #d5deec;border-left:6px solid;border-radius:8px;padding:10px 14px;margin-bottom:10px;break-inside:avoid;-webkit-print-color-adjust:exact;print-color-adjust:exact}.m{font-size:12px;color:#52627d;margin-bottom:4px}.t{white-space:pre-wrap;word-break:break-word}img{max-width:100%;border-radius:4px;margin:4px 0}</style></head><body><h1>Notlarım (${items.length})</h1>${cardsHtml}<script>onload=()=>{print()}<\/script></body></html>`);
   w.document.close();
@@ -229,7 +232,7 @@
     if (isFirst) {
      ctx.fillStyle = '#18233b';
      ctx.font = `700 ${18 * scale}px ${fontFamily}`;
-     const label = filterColor === 'all' ? 'Notlarım' : `Notlarım (${colorNames[filterColor]})`;
+     const label = filterColor === 'all' ? 'Notlarım' : filterColor === 'starred' ? 'Notlarım (★ Seçilenler)' : `Notlarım (${colorNames[filterColor]})`;
      ctx.fillText(label, marginX, y + 16 * scale);
      ctx.fillStyle = '#63708a';
      ctx.font = `${10 * scale}px ${fontFamily}`;
@@ -250,7 +253,7 @@
     ctx.font = bodyFont;
     const allLines = t.text ? wrapLines(ctx, t.text, textMaxW) : [];
     let img = null, imgW = 0, imgH = 0;
-    if (t.image) {
+    if (!(t.text || '').trim() && t.image) {
      try {
       img = await loadImage(t.image);
       const ratio = Math.min(1, textMaxW / img.width, (260 * scale) / img.height);
