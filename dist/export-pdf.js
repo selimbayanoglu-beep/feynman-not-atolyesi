@@ -98,7 +98,7 @@
    const meta = [t.file, t.page ? 'Sayfa ' + t.page : ''].filter(Boolean).join(' · ');
    return `<article class="c" style="border-left-color:${colorBar[c]};background:${colorBg[c]}">${meta ? `<div class="m">${esc(meta)}</div>` : ''}${!(t.text || '').trim() && t.image ? `<img src="${t.image}">` : ''}${t.text ? `<div class="t">${esc(t.text)}</div>` : ''}</article>`;
   }).join('');
-  w.document.write(`<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Notlarım</title><style>body{font:15px/1.6 -apple-system,system-ui,sans-serif;color:#18233b;max-width:740px;margin:24px auto;padding:0 16px}h1{font-size:20px;margin:0 0 14px}.c{border:1px solid #d5deec;border-left:6px solid;border-radius:8px;padding:10px 14px;margin-bottom:10px;break-inside:avoid;-webkit-print-color-adjust:exact;print-color-adjust:exact}.m{font-size:12px;color:#52627d;margin-bottom:4px}.t{white-space:pre-wrap;word-break:break-word}img{max-width:100%;border-radius:4px;margin:4px 0}</style></head><body><h1>Notlarım (${items.length})</h1>${cardsHtml}<script>onload=()=>{print()}<\/script></body></html>`);
+  w.document.write(`<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Notlarım</title><style>body{font:15px/1.6 -apple-system,system-ui,sans-serif;color:#18233b;max-width:740px;margin:24px auto;padding:0 16px}h1{font-size:20px;margin:0 0 14px}.c{border:1px solid #d5deec;border-left:6px solid;border-radius:8px;padding:10px 14px;margin-bottom:10px;break-inside:avoid;-webkit-print-color-adjust:exact;print-color-adjust:exact}.m{font-size:12px;color:#52627d;margin-bottom:4px}.t{white-space:pre-wrap;word-break:normal;overflow-wrap:break-word;text-align:justify}img{max-width:100%;border-radius:4px;margin:4px 0}</style></head><body><h1>Notlarım (${items.length})</h1>${cardsHtml}<script>onload=()=>{print()}<\/script></body></html>`);
   w.document.close();
  }
 
@@ -106,31 +106,49 @@
  function wrapLines(ctx, text, maxW) {
   const out = [];
   for (const para of String(text || '').split('\n')) {
-   if (!para.trim()) { out.push(''); continue; }
+   if (!para.trim()) { out.push({ text: '', justify: false }); continue; }
    const words = para.split(/\s+/);
+   const wrapped = [];
    let line = '';
    for (const word of words) {
     const test = line ? line + ' ' + word : word;
     if (ctx.measureText(test).width <= maxW) {
      line = test;
     } else {
-     if (line) out.push(line);
+     if (line) wrapped.push(line);
      if (ctx.measureText(word).width <= maxW) {
       line = word;
      } else {
       // Çok uzun tek kelimeyi taşmadan kır
       let chunk = '';
       for (const ch of word) {
-       if (ctx.measureText(chunk + ch).width > maxW && chunk) { out.push(chunk); chunk = ch; }
+       if (ctx.measureText(chunk + ch).width > maxW && chunk) { wrapped.push(chunk); chunk = ch; }
        else chunk += ch;
       }
       line = chunk;
      }
     }
    }
-   if (line) out.push(line);
+   if (line) wrapped.push(line);
+   for (let i = 0; i < wrapped.length; i++) {
+    out.push({ text: wrapped[i], justify: i < wrapped.length - 1 });
+   }
   }
   return out;
+ }
+ function drawPdfLine(ctx, item, x, y, maxW) {
+  const ln = item.text;
+  if (!item.justify || !ln.includes(' ')) { ctx.fillText(ln, x, y); return; }
+  const words = ln.split(' ').filter(Boolean);
+  if (words.length < 2) { ctx.fillText(ln, x, y); return; }
+  const rawW = words.reduce((s, w) => s + ctx.measureText(w).width, 0);
+  const gap = (maxW - rawW) / (words.length - 1);
+  if (gap <= 0 || gap > ctx.measureText(' ').width * 5) { ctx.fillText(ln, x, y); return; }
+  let cx = x;
+  for (let i = 0; i < words.length; i++) {
+   ctx.fillText(words[i], cx, y);
+   cx += ctx.measureText(words[i]).width + gap;
+  }
  }
 
  function loadImage(src) {
@@ -304,7 +322,7 @@
       ctx.fillStyle = '#18233b';
       ctx.font = bodyFont;
       for (const ln of slice) {
-       ctx.fillText(ln, tx, cy + 12.5 * scale);
+       drawPdfLine(ctx, ln, tx, cy + 12.5 * scale, textMaxW);
        cy += lineH;
       }
      }

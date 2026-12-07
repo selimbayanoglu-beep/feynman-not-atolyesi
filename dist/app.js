@@ -170,13 +170,127 @@ async function openPDF(bytes,name){
  await ensurePage(1);refreshMarkControls();window.PdfNav?.reset(doc.numPages);status(name+' · '+doc.numPages+' sayfa · Görünen sayfalar hazır.');await window.StudyProgress?.onOpenPDF?.();return true;
  }finally{if(version===loadVersion)pdfLoading=false}
 }
+function isAllCapsLine(s){
+ return /[A-ZÇĞİÖŞÜ]/.test(s)&&!/[a-zçğıöşü]/.test(s)&&s.length<=90;
+}
+function isListLine(s){
+ return /^(?:[-•●▪◦*]|\d+[.)]|[a-zA-ZçğıöşüÇĞİÖŞÜ][.)])\s+/.test(s);
+}
+function joinWrappedLines(prev,curr){
+ const p=prev.trimEnd(),c=curr.trimStart();
+ if(!p)return c;
+ if(!c)return p;
+ // Satır sonunda hece bölünmesi: "ta-" + "mamladı" -> "tamamladı"
+ const pClean=p.replace(/\u00AD+$/,'');
+ if(/[A-Za-zÇĞIİÖŞÜçğıöşü][-\u2010]$/.test(pClean)){
+  const headLastWord=pClean.slice(0,-1).match(/([A-Za-zÇĞIİÖŞÜçğıöşü]+)$/)?.[1]||'';
+  const tailFirstWord=c.match(/^([A-Za-zÇĞIİÖŞÜçğıöşü]+)/)?.[1]||'';
+  if(/^[a-zçğıöşü]/.test(c)||(headLastWord.length>=2&&isAllCapsLine(headLastWord)&&isAllCapsLine(tailFirstWord))){
+   return pClean.slice(0,-1)+c;
+  }
+  return pClean+c;
+ }
+ return p+' '+c;
+}
 function extractLines(items){
  const rows=[];
  for(const item of [...items].sort((a,b)=>a.y-b.y||a.x-b.x)){
-  let row=rows.find(r=>Math.abs(r.y-item.y)<Math.max(3,item.h*.3));
-  if(!row){row={y:item.y,items:[]};rows.push(row)}row.items.push(item);
+  const h=Math.max(1,item.h||12);
+  let row=rows.find(r=>Math.abs(r.y-item.y)<Math.max(3,h*.3));
+  if(!row){row={y:item.y,items:[]};rows.push(row)}
+  row.items.push(item);
  }
- return rows.map(r=>r.items.sort((a,b)=>a.x-b.x).map((i,k,a)=>(k&&i.x-(a[k-1].x+a[k-1].w)>i.h*.12?' ':'')+i.text).join('')).join('\n');
+ const lines=[];
+ for(const r of rows){
+  const sorted=r.items.sort((a,b)=>a.x-b.x);
+  const raw=sorted.map((i,k,a)=>(k&&i.x-(a[k-1].x+a[k-1].w)>Math.max(1,i.h)*.12?' ':'')+i.text).join('');
+  const text=raw.replace(/\u00AD/g,'').replace(/[ \t]+/g,' ').trim();
+  if(!text)continue;
+  lines.push({
+   text,
+   y:r.y,
+   h:Math.max(...sorted.map(i=>Math.max(1,i.h||12))),
+   left:Math.min(...sorted.map(i=>i.x)),
+   right:Math.max(...sorted.map(i=>i.x+(i.w||0)))
+  });
+ }
+ if(lines.length<=1)return lines[0]?.text||'';
+ const minLeft=Math.min(...lines.map(l=>l.left));
+ const maxRight=Math.max(...lines.map(l=>l.right));
+ const blockW=Math.max(0,maxRight-minLeft);
+ const steps=[];
+ for(let i=1;i<lines.length;i++){
+  const d=lines[i].y-lines[i-1].y;
+  const lh=Math.max(lines[i].h,lines[i-1].h);
+  if(d>lh*.4&&d<lh*2.5)steps.push(d);
+ }
+ steps.sort((a,b)=>a-b);
+ const typicalStep=steps.length?steps[Math.floor(steps.length/2)]:lines[0].h*1.3;
+ const paras=[lines[0].text];
+ for(let i=1;i<lines.length;i++){
+  const prev=lines[i-1],curr=lines[i];
+  const gap=curr.y-prev.y,lh=Math.max(prev.h,curr.h,10);
+  let brk=false;
+  if(gap>Math.max(typicalStep*1.38,lh*1.55))brk='\n\n';
+  else if(gap<-lh*.8)brk='\n\n';
+  else if(isListLine(curr.text))brk='\n';
+  else if(isAllCapsLine(prev.text))brk='\n';
+  else if(blockW>lh*8){
+   const endsPunct=/[.!?…:»"')\]”’]$/.test(prev.text);
+   const nextLower=/^[a-zçğıöşü]/.test(curr.text);
+   const hasHyphen=/[A-Za-zÇĞIİÖŞÜçğıöşü][-\u2010]$/.test(prev.text);
+   const shortPrev=prev.right<minLeft+blockW*.68;
+   const paraEndPrev=prev.right<minLeft+blockW*.78&&endsPunct;
+   const indentedCurr=(curr.left-minLeft)>lh*.9&&endsPunct;
+   if(!hasHyphen&&!nextLower&&((shortPrev&&(endsPunct||prev.text.length<48))||paraEndPrev||indentedCurr))brk='\n';
+  }
+  if(brk==='\\n\\n'||brk==='\n\n'){paras.push('');paras[paras.length-1]=curr.text}
+  else if(brk==='\n'){paras.push(curr.text)}
+  else{paras[paras.length-1]=joinWrappedLines(paras[paras.length-1],curr.text)}
+ }
+ return paras.join('\n');
+}
+function cleanLegacyPdfText(text){
+ const src=String(text||'').replace(/\r\n?/g,'\n').replace(/\u00AD/g,'');
+ if(!src.includes('\n'))return src;
+ const rawLines=src.split('\n');
+ const lengths=rawLines.map(l=>l.trim().length).filter(n=>n>0);
+ const maxLen=Math.max(0,...lengths);
+ const out=[];
+ for(const raw of rawLines){
+  const curr=raw.trim().replace(/[ \t]+/g,' ');
+  if(!curr){
+   if(out.length&&out[out.length-1]!=='')out.push('');
+   continue;
+  }
+  if(!out.length||out[out.length-1]===''){out.push(curr);continue}
+  const prev=out[out.length-1];
+  const hasHyphen=/[A-Za-zÇĞIİÖŞÜçğıöşü][-\u2010]$/.test(prev);
+  const nextLower=/^[a-zçğıöşü]/.test(curr);
+  const prevAllCaps=isAllCapsLine(prev);
+  const currAllCaps=isAllCapsLine(curr);
+  const endsPunct=/[.!?…:»"')\]”’]$/.test(prev);
+  const seemsWrapped=prev.length>=35||(maxLen>=45&&prev.length>=maxLen*.52);
+  if(hasHyphen&&nextLower){
+   out[out.length-1]=joinWrappedLines(prev,curr);
+  }else if(nextLower&&!isListLine(curr)&&!prevAllCaps){
+   out[out.length-1]=joinWrappedLines(prev,curr);
+  }else if(seemsWrapped&&!endsPunct&&!prevAllCaps&&!currAllCaps&&!isListLine(curr)){
+   out[out.length-1]=joinWrappedLines(prev,curr);
+  }else{
+   out.push(curr);
+  }
+ }
+ return out.join('\n');
+}
+function cleanWrappedNotes(){
+ let changed=false;
+ for(const n of state.notes||[]){
+  if(typeof n?.text!=='string'||!n.text.includes('\n'))continue;
+  const cleaned=cleanLegacyPdfText(n.text);
+  if(cleaned!==n.text){n.text=cleaned;changed=true}
+ }
+ return changed;
 }
 async function attachDrawing(ink,canvas,items,page,file,fingerprint,content,viewport){
  const key=fingerprint+':'+page,ctx=ink.getContext('2d');
@@ -244,7 +358,8 @@ document.addEventListener('pointerup',e=>{
  state.notes.push({id:crypto.randomUUID(),sources:segments.map(s=>({key:s.p.key,strokeId:s.strokeId,page:s.p.page,top:s.top})),file:segments[0].p.file,page:segments.length===1?segments[0].p.page:segments[0].p.page+'–'+segments.at(-1).p.page,text:noteText,kind:'highlight',color:selectionColor,image:combined.toDataURL('image/png')});selection.removeAllRanges();render();const nList=$('notes');if(nList)nList.scrollTop=nList.scrollHeight;save().catch(()=>{});
 });
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(activeGeneration||window.Exams?.busy||pdfLoading){status('Önce devam eden işlemi bitir veya durdur.');e.target.value='';return}try{const bytes=await f.arrayBuffer();if(await openPDF(bytes,f.name))await write('pdf',{bytes,name:f.name})}catch(err){status('PDF açılamadı: '+(err.name==='InvalidPDFException'?'Dosya geçerli bir PDF değil veya bozulmuş. Mevcut çalışma korundu.':err.message))}finally{e.target.value=''}};
-async function initializeVersion(){if(!window.ServerSync?.enabled)await ready;if((await read('workspaceVersion'))!=='v35')await write('workspaceVersion','v35')}
+let shouldCleanWrappedNotes=false;
+async function initializeVersion(){if(!window.ServerSync?.enabled)await ready;if((await read('workspaceVersion'))!=='v36')shouldCleanWrappedNotes=true}
 async function saveNow(){
  const b=$('saveNow');if(!b||b.disabled)return;b.disabled=true;
  try{const focused=document.activeElement;if(focused?.matches?.('textarea,[contenteditable]')){const txt=focused.isContentEditable?focused.innerText.replace(/\n$/,''):focused.value;const card=focused.closest('.taken-note');if(!card||txt!==undefined)focused.dispatchEvent(new Event('input',{bubbles:true}))}await save()}
@@ -261,7 +376,14 @@ $('restoreReset').onclick=async()=>{try{
  }catch(e){status('Geri yükleme başarısız: '+e.message)}};
 async function loadWorkspace(remote){
  const nextState=await read('state');
- if(nextState){state=nextState;state.takenNotes??=[];if(mergeLegacyTakenNotes())save().catch(()=>{})}
+ if(nextState){
+  state=nextState;state.takenNotes??=[];
+  let changed=mergeLegacyTakenNotes();
+  if(shouldCleanWrappedNotes){shouldCleanWrappedNotes=false;if(cleanWrappedNotes())changed=true;write('workspaceVersion','v36').catch(()=>{})}
+  if(changed)save().catch(()=>{});
+ }else if(shouldCleanWrappedNotes){
+  shouldCleanWrappedNotes=false;write('workspaceVersion','v36').catch(()=>{});
+ }
  resetBackupAvailable=!!await read('resetBackup');render();window.StudyProgress?.refreshControls?.();
  const pdf=await read('pdf');
  if(pdf&&(!remote||pdf.name!==pdfName)){await openPDF(pdf.bytes,pdf.name)}
