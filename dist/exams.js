@@ -59,8 +59,119 @@ Bu örneğin yalnızca biçimini kullan; soruyu aşağıdaki gerçek kaynak hakk
 window.Exams=(()=>{
  const dialog=el('dialog');dialog.id='examDialog';dialog.setAttribute('aria-labelledby','examTitle');document.body.append(dialog);
  const top=el('div','exam-top'),title=el('h2',null,'Sınav');title.id='examTitle';top.append(title,button('Kapat',()=>dialog.close()));const body=el('div','exam-body');dialog.append(top,body);
- let records=[],active=null,busy=false,controller=null,loaded=false;
+ let records=[],active=null,busy=false,controller=null,loaded=false,unitCache={file:'',units:null,pending:null};
  async function persist(){await write('exams-v1',records)}
+ async function detectPdfUnits(){
+  if(!pdfDoc)return [];
+  const key=currentFile||pdfName||String(pdfPageCount);
+  if(unitCache.file===key&&unitCache.units)return unitCache.units;
+  if(unitCache.file===key&&unitCache.pending)return unitCache.pending;
+  const task=(async()=>{
+   const resolveDestPage=async dest=>{
+    try{
+     let d=dest;
+     if(typeof d==='string')d=await pdfDoc.getDestination(d);
+     if(!Array.isArray(d)||!d[0])return null;
+     if(Number.isInteger(d[0]))return d[0]+1;
+     return (await pdfDoc.getPageIndex(d[0]))+1;
+    }catch{return null}
+   };
+   const parseTitle=(raw,allowBolum)=>{
+    const t=String(raw||'').normalize('NFC').replace(/\s+/g,' ').trim();
+    if(!t)return null;
+    let m=t.match(/^(?:Ünite|Unite)\s*(\d{1,2})\b\s*[:.\-–—]?\s*(.*)$/iu)||t.match(/^(\d{1,2})\s*[.)\-–—]?\s*(?:Ünite|Unite)\b\s*[:.\-–—]?\s*(.*)$/iu);
+    if(m)return {num:Number(m[1]),title:(m[2]||'').trim(),kind:'unite'};
+    if(allowBolum){
+     m=t.match(/^(?:Bölüm|Bolum)\s*(\d{1,2})\b\s*[:.\-–—]?\s*(.*)$/iu)||t.match(/^(\d{1,2})\s*[.)\-–—]?\s*(?:Bölüm|Bolum)\b\s*[:.\-–—]?\s*(.*)$/iu);
+     if(m)return {num:Number(m[1]),title:(m[2]||'').trim(),kind:'bolum'};
+    }
+    return null;
+   };
+   const found=[];
+   try{
+    const outline=await pdfDoc.getOutline();
+    if(Array.isArray(outline)&&outline.length){
+     const flat=[];
+     const walk=items=>{for(const it of items||[]){if(!it)continue;flat.push(it);if(Array.isArray(it.items)&&it.items.length)walk(it.items)}};
+     walk(outline);
+     for(const it of flat){
+      const parsed=parseTitle(it.title,false);
+      if(!parsed)continue;
+      const sp=await resolveDestPage(it.dest);
+      if(sp&&sp>=1&&sp<=pdfPageCount&&!found.some(u=>u.num===parsed.num))found.push({num:parsed.num,title:parsed.title,startPage:sp});
+     }
+     if(!found.length){
+      for(const it of flat){
+       const parsed=parseTitle(it.title,true);
+       if(!parsed)continue;
+       const sp=await resolveDestPage(it.dest);
+       if(sp&&sp>=1&&sp<=pdfPageCount&&!found.some(u=>u.num===parsed.num))found.push({num:parsed.num,title:parsed.title,startPage:sp});
+      }
+     }
+    }
+   }catch{}
+   if(found.length<2){
+    found.length=0;
+    let openerCount=0;
+    for(let p=1;p<=pdfPageCount;p++){
+     try{
+      const page=await pdfDoc.getPage(p);
+      const content=await page.getTextContent();
+      const head=content.items.slice(0,45).map(i=>i.str||'').join(' ').normalize('NFC').replace(/\s+/g,' ').trim();
+      let uNum=null,uTitle='';
+      const m=head.match(/(?:^|\s)(?:Ünite|Unite)\s*(\d{1,2})\b\s*[:.\-–—]?\s*([^]{0,60})/iu)||head.match(/(?:^|\s)(\d{1,2})\.\s*(?:Ünite|Unite)\b\s*[:.\-–—]?\s*([^]{0,60})/iu);
+      if(m){uNum=Number(m[1]);uTitle=(m[2]||'').split(/Amaçlarımız|Anahtar/i)[0].trim()}
+      else if(/Amaçlarımız/i.test(head)&&/Bu üniteyi tamamladıktan sonra/i.test(head)){openerCount++;uNum=openerCount}
+      if(uNum&&!found.some(u=>u.num===uNum))found.push({num:uNum,title:uTitle,startPage:p});
+      page.cleanup?.();
+     }catch{}
+    }
+   }
+   found.sort((a,b)=>a.startPage-b.startPage||a.num-b.num);
+   for(let i=0;i<found.length;i++){
+    found[i].endPage=i+1<found.length?Math.max(found[i].startPage,found[i+1].startPage-1):pdfPageCount;
+   }
+   if(unitCache.file===key)unitCache.units=found;
+   return found;
+  })();
+  unitCache={file:key,units:null,pending:task};
+  try{return await task}finally{if(unitCache.file===key)unitCache.pending=null}
+ }
+ function parseUnitSpec(raw,units){
+  const cleaned=String(raw||'').normalize('NFC').replace(/(?:üniteler|ünite|uniteler|unite|bölümler|bölüm|bolumler|bolum)/giu,' ').replace(/\./g,' ').trim();
+  if(!cleaned)return {empty:true};
+  if(!/^[\d,\s\-–—]+$/.test(cleaned))return {error:'Ünite numarası gir (örn. 3 veya 1-3).'};
+  const nums=new Set();
+  for(const part of cleaned.split(',').map(s=>s.trim()).filter(Boolean)){
+   const range=part.match(/^(\d{1,2})\s*[-–—]\s*(\d{1,2})$/);
+   if(range){
+    const a=Number(range[1]),b=Number(range[2]);
+    if(a<1||b<a)return {error:'Geçerli bir ünite aralığı gir (örn. 1-3).'};
+    for(let k=a;k<=b;k++)nums.add(k);
+   }else if(/^\d{1,2}$/.test(part)){
+    nums.add(Number(part));
+   }else return {error:'Ünite biçimi anlaşılamadı (örn. 3 veya 1-3).'};
+  }
+  const list=[...nums].sort((a,b)=>a-b);
+  if(!list.length)return {empty:true};
+  const byNum=new Map(units.map(u=>[u.num,u]));
+  const missing=list.filter(n=>!byNum.has(n));
+  if(missing.length){
+   const avail=units.map(u=>u.num);
+   return {error:`Bu kitapta ${Math.min(...avail)}–${Math.max(...avail)} arası üniteler bulundu (${missing.join(', ')}. ünite yok).`};
+  }
+  const selected=list.map(n=>byNum.get(n));
+  const pages=[];
+  for(const u of selected)for(let p=u.startPage;p<=u.endPage;p++)if(!pages.includes(p))pages.push(p);
+  pages.sort((a,b)=>a-b);
+  let title='';
+  if(selected.length===1)title=`${selected[0].num}. Ünite${selected[0].title?': '+selected[0].title:''}`;
+  else{
+   const contiguous=list.every((n,i)=>i===0||n===list[i-1]+1);
+   title=contiguous?`${list[0]}–${list.at(-1)}. Üniteler`:`${list.join(', ')}. Üniteler`;
+  }
+  return {selected,pages,title:title.slice(0,120),rangeText:`PDF sayfa ${pages[0]}–${pages.at(-1)} (${pages.length} sayfa)`};
+ }
  function notice(message){body.querySelectorAll('[role="alert"]').forEach(e=>e.remove());const p=el('p','exam-error',message);p.setAttribute('role','alert');body.prepend(p)}
  function label(text,control){const l=el('label',null,text);control.setAttribute('aria-label',text);l.append(control);return l}
  function input(type,value){const e=el('input');e.type=type;e.value=value;return e}
@@ -81,25 +192,94 @@ window.Exams=(()=>{
   const previous=[...records];records.unshift(exam);try{await persist()}catch(e){records=previous;throw e}show(exam);
  }catch(e){notice('Sınav yüklenemedi: '+e.message)}finally{f.value=''}};return l}
  function setup(){active=null;body.replaceChildren();title.textContent='Sınav hazırla';const form=el('form');body.append(importControl());const fields=el('div','exam-fields');
-  const name=input('text',''),source=select([['pdf','PDF sayfa aralığı'],['notes','Seçtiğim notlar']]),first=input('number','1'),last=input('number',String(Math.min(pdfPageCount||1,10))),count=input('number','20'),level=select([['mixed','Orta + zor (yarı yarıya)'],['medium','Orta'],['hard','Zor']]);
-  name.placeholder='Örn. 1. Ünite · Bilgi felsefesi';name.maxLength=120;first.min=last.min='1';count.min='1';count.max='40';count.required=first.required=last.required=true;
-  const method=select([['chat','Bu sohbette hazırla (API gerekmez)'],['local','Ollama ile hazırla (yavaş)']]);fields.append(label('Hazırlama yöntemi',method),label('Sınav / ünite adı',name),label('Soruların kaynağı',source),label('İlk PDF sayfası',first),label('Son PDF sayfası',last),label('Soru sayısı',count),label('Zorluk',level));
-  const hint=el('p','hint','Üniteyi, başladığı ve bittiği PDF sayfalarını seçerek belirle. PDF sayfa numarası, kitabın basılı sayfa numarasından farklı olabilir. Sorular okunabilir PDF metninden hazırlanır. Her soruda 5 seçenek bulunur.');
+  const unitInput=input('text',''),source=select([['pdf','Kitap (PDF ünitesi)'],['notes','Seçtiğim notlar']]),first=input('number','1'),last=input('number',String(Math.min(pdfPageCount||1,10))),count=input('number','20'),level=select([['mixed','Orta + zor (yarı yarıya)'],['medium','Orta'],['hard','Zor']]);
+  unitInput.placeholder='Örn. 3 veya 1-3';unitInput.maxLength=120;first.min=last.min='1';count.min='1';count.max='40';count.required=true;
+  const firstLabel=label('İlk PDF sayfası',first),lastLabel=label('Son PDF sayfası',last);
+  firstLabel.hidden=lastLabel.hidden=true;first.disabled=last.disabled=true;
+  const method=select([['chat','Bu sohbette hazırla (API gerekmez)'],['local','Ollama ile hazırla (yavaş)']]);
+  fields.append(label('Hazırlama yöntemi',method),label('Ünite',unitInput),label('Soruların kaynağı',source),firstLabel,lastLabel,label('Soru sayısı',count),label('Zorluk',level));
+  const hint=el('p','hint','Ünite kutusuna tek numara (örn. 3) veya aralık (örn. 1-3) yaz; ilgili sayfalar kitaptan otomatik seçilir. Her soruda 5 seçenek bulunur.');
+  const unitInfo=el('p','hint');unitInfo.style.margin='6px 0 10px';
   const choices=el('div');choices.hidden=true;for(const n of state.notes){const c=input('checkbox',n.id);c.checked=true;const l=el('label','exam-note');l.append(c,document.createTextNode(n.file+' · Sayfa '+n.page+' · '+(n.text||'Görsel not').slice(0,150)));choices.append(l)}
-  source.onchange=()=>{const isNotes=source.value==='notes';choices.hidden=!isNotes;first.disabled=last.disabled=isNotes;first.parentElement.hidden=last.parentElement.hidden=isNotes};
-  const submit=button('Sohbet için kaynağı indir',null,'primary');submit.type='submit';const stateText=el('p','hint','Yerel modelle hazırlanır · API ücreti yok. 20 soru bu Mac’te yaklaşık 10–20 dakika sürebilir. Duraklatıp devam edebilirsin.');const updateMethod=()=>{submit.textContent=method.value==='chat'?'Sohbet için kaynağı indir':'Sınavı hazırla';stateText.textContent=method.value==='chat'?'İnen kaynak dosyasını bu sohbete ekle. Hazırlanan JSON dosyasını “Hazır sınavı yükle” ile aç. Site sohbet hesabına otomatik bağlanmaz.':'Ollama her soruyu ayrı hazırlayıp kontrol eder. 20 soru uzun sürebilir; duraklatıp devam edebilirsin.'};method.onchange=updateMethod;updateMethod();form.append(hint,fields,choices,stateText,submit);body.append(form);
+  let detectedUnits=[];let fallbackPageMode=false;
+  const refreshUnitUi=()=>{
+   const isNotes=source.value==='notes';
+   choices.hidden=!isNotes;
+   unitInfo.hidden=isNotes;
+   if(isNotes){
+    firstLabel.hidden=lastLabel.hidden=true;first.disabled=last.disabled=true;
+    unitInput.placeholder='Sınav adı (isteğe bağlı, örn. 3. Ünite)';
+    return;
+   }
+   unitInput.placeholder=detectedUnits.length?`Örn. 3 veya 1-3 (Mevcut: ${detectedUnits[0].num}–${detectedUnits.at(-1)})`:'Örn. 3 veya 1-3';
+   if(fallbackPageMode){
+    firstLabel.hidden=lastLabel.hidden=false;first.disabled=last.disabled=false;
+    return;
+   }
+   firstLabel.hidden=lastLabel.hidden=true;first.disabled=last.disabled=true;
+   if(!pdfDoc){unitInfo.textContent='Önce sol üstten PDF kitabını yükle.';return}
+   if(!detectedUnits.length){unitInfo.textContent='Üniteler taranıyor…';return}
+   const parsed=parseUnitSpec(unitInput.value,detectedUnits);
+   if(parsed.empty){
+    unitInfo.textContent='Kitaptaki üniteler: '+detectedUnits.map(u=>`${u.num} (s. ${u.startPage}–${u.endPage})`).join(' · ');
+    unitInfo.style.color='';
+   }else if(parsed.error){
+    unitInfo.textContent=parsed.error;
+    unitInfo.style.color='#a12435';
+   }else{
+    unitInfo.textContent=`✓ ${parsed.title} · ${parsed.rangeText}`;
+    unitInfo.style.color='#186a3b';
+   }
+  };
+  unitInput.oninput=refreshUnitUi;
+  source.onchange=refreshUnitUi;
+  refreshUnitUi();
+  if(pdfDoc){
+   detectPdfUnits().then(units=>{
+    if(!form.isConnected)return;
+    detectedUnits=units;
+    if(!units.length){
+     fallbackPageMode=true;
+     unitInfo.style.color='';
+     unitInfo.textContent='Bu PDF’te ünite başlıkları bulunamadı; sayfa aralığı girebilirsin.';
+    }
+    refreshUnitUi();
+   }).catch(()=>{
+    if(!form.isConnected)return;
+    fallbackPageMode=true;
+    refreshUnitUi();
+   });
+  }
+  const submit=button('Sohbet için kaynağı indir',null,'primary');submit.type='submit';const stateText=el('p','hint','Yerel modelle hazırlanır · API ücreti yok. 20 soru bu Mac’te yaklaşık 10–20 dakika sürebilir. Duraklatıp devam edebilirsin.');const updateMethod=()=>{submit.textContent=method.value==='chat'?'Sohbet için kaynağı indir':'Sınavı hazırla';stateText.textContent=method.value==='chat'?'İnen kaynak dosyasını bu sohbete ekle. Hazırlanan JSON dosyasını “Hazır sınavı yükle” ile aç. Site sohbet hesabına otomatik bağlanmaz.':'Ollama her soruyu ayrı hazırlayıp kontrol eder. 20 soru uzun sürebilir; duraklatıp devam edebilirsin.'};method.onchange=updateMethod;updateMethod();form.append(hint,fields,unitInfo,choices,stateText,submit);body.append(form);
   form.onsubmit=async e=>{e.preventDefault();if(submit.disabled)return;if(activeGeneration||pdfLoading){notice('Önce kart hazırlığının bitmesini bekle.');return}submit.disabled=true;try{
-   const total=Number(count.value);if(!Number.isInteger(total)||total<1||total>40)throw Error('1–40 arasında soru sayısı gir.');let sources=[],scope='';
+   const total=Number(count.value);if(!Number.isInteger(total)||total<1||total>40)throw Error('1–40 arasında soru sayısı gir.');let sources=[],scope='',examTitle='';
    if(source.value==='pdf'){
-    const a=Number(first.value),b=Number(last.value);if(!Number.isInteger(a)||!Number.isInteger(b)||a<1||b<a||b>pdfPageCount)throw Error('Yüklediğin PDF için geçerli bir sayfa aralığı seç.');
-    if(b-a>79)throw Error('Tek sınav için en fazla 80 PDF sayfası seç.');
-    for(let p=a;p<=b;p++){const text=await getPDFText(p);if(text.trim())sources.push({label:pdfName+' · PDF sayfa '+p,text})}
-    scope='PDF sayfa '+a+'–'+b;
+    if(!pdfDoc)throw Error('Önce PDF yükle.');
+    const units=detectedUnits.length?detectedUnits:await detectPdfUnits();
+    detectedUnits=units;
+    let pages=[],parsed=null;
+    if(units.length&&!fallbackPageMode){
+     parsed=parseUnitSpec(unitInput.value,units);
+     if(parsed.empty)throw Error('Ünite numarası gir (örn. 3 veya 1-3).');
+     if(parsed.error)throw Error(parsed.error);
+     pages=parsed.pages;
+     examTitle=parsed.title;
+     scope=`${parsed.title} · ${parsed.rangeText}`;
+    }else{
+     const a=Number(first.value),b=Number(last.value);if(!Number.isInteger(a)||!Number.isInteger(b)||a<1||b<a||b>pdfPageCount)throw Error('Yüklediğin PDF için geçerli bir sayfa aralığı seç.');
+     for(let p=a;p<=b;p++)pages.push(p);
+     examTitle=unitInput.value.trim()||'Çalışma sınavı';
+     scope='PDF sayfa '+a+'–'+b;
+    }
+    if(pages.length>200)throw Error('Tek sınav için en fazla 200 PDF sayfası seç.');
+    for(const p of pages){const text=await getPDFText(p);if(text.trim())sources.push({label:pdfName+' · PDF sayfa '+p,text})}
    }else{
     const ids=[...choices.querySelectorAll('input:checked')].map(c=>c.value);if(!ids.length)throw Error('En az bir not seç.');const notes=state.notes.filter(n=>ids.includes(n.id));if(notes.some(n=>!n.text?.trim()))throw Error('Görsel notlara önce metin açıklaması ekle veya yalnızca metinli notları seç.');sources=notes.map(n=>({label:n.file+' · Sayfa '+n.page,text:n.text}));scope=notes.length+' seçili not';
+    const rawName=unitInput.value.trim();
+    examTitle=/^\d+(?:\s*[-–—]\s*\d+)?$/.test(rawName)?rawName+'. Ünite':(rawName||'Seçili notlardan sınav');
    }
    if(!sources.length)throw Error('Seçimde okunabilir metin bulunamadı. Metin içeren sayfalar veya notlar seç.');
-   sources=sources.filter(s=>(s.text.match(/\.{5,}/g)||[]).length<8&&!(/ISBN/i.test(s.text)&&/yayım|Copyright/i.test(s.text)));if(!sources.length)throw Error('Seçim künye veya içindekiler içeriyor. Dersin anlatıldığı sayfaları seç.');if(sources.every(s=>/^(?:[\s\S]{0,35})(?:[ivx]+\s+)?Önsöz/iu.test(s.text.trim())))throw Error('Önsöz yerine dersin anlatıldığı sayfaları seç.');if(method.value==='chat'){downloadRequest(sources,total,level.value,name.value.trim()||'Çalışma sınavı',scope);notice('Kaynak dosyası indirmesi başlatıldı. Kaydettikten sonra bu sohbete ekle; hazırlanan sınav dosyasını buradan yükleyebilirsin.');return}const jobs=ExamEngine.plan(sources,total,level.value);active={id:crypto.randomUUID(),title:name.value.trim()||'Çalışma sınavı',scope,created:Date.now(),target:total,jobs,completedJobs:0,questions:[],answers:{},status:'draft'};records.unshift(active);await persist();await run(active);
+   sources=sources.filter(s=>(s.text.match(/\.{5,}/g)||[]).length<8&&!(/ISBN/i.test(s.text)&&/yayım|Copyright/i.test(s.text)));if(!sources.length)throw Error('Seçim künye veya içindekiler içeriyor. Dersin anlatıldığı sayfaları seç.');if(sources.every(s=>/^(?:[\s\S]{0,35})(?:[ivx]+\s+)?Önsöz/iu.test(s.text.trim())))throw Error('Önsöz yerine dersin anlatıldığı sayfaları seç.');if(method.value==='chat'){downloadRequest(sources,total,level.value,examTitle,scope);notice('Kaynak dosyası indirmesi başlatıldı. Kaydettikten sonra bu sohbete ekle; hazırlanan sınav dosyasını buradan yükleyebilirsin.');return}const jobs=ExamEngine.plan(sources,total,level.value);active={id:crypto.randomUUID(),title:examTitle,scope,created:Date.now(),target:total,jobs,completedJobs:0,questions:[],answers:{},status:'draft'};records.unshift(active);await persist();await run(active);
   }catch(e){notice(e.message)}finally{submit.disabled=false}};
   if(records.length){body.append(el('h3',null,'Sınavlarım'));const history=el('div','exam-history');for(const r of records)history.append(button(r.title+' · '+r.questions.length+'/'+r.target+' soru'+(r.status==='finished'?' · Tamamlandı':''),()=>show(r)));body.append(history)}
  }
