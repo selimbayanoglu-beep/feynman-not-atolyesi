@@ -1,384 +1,351 @@
 window.StudyProgress = (() => {
- const openBtn = $('openProgress');
- const bmBtn = $('bookmarkBtn');
- const jumpBtn = $('jumpBookmarkBtn');
+ const btnGo = $('btnGoToLastRead');
  const panel = $('pages');
  const stage = $('pagesStage') || panel;
 
- const STATUS_LABELS = {
-  reading: 'Okunuyor',
-  notes_done: 'Notlar tamamlandı',
-  anki_done: 'Anki’ye aktarıldı',
-  completed: 'Tamamlandı',
- };
+ let lastReadPos = null;
+ let scrollDebounce = 0;
+ let navigating = false;
+ let activeMarkerPos = null;
 
- let saveTimer = 0;
- let restoring = false;
+ const esc = s => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+ const cleanText = s => String(s || '')
+  .replace(/([a-zçğıöşü])\s*[-‐]\s*\n\s*([a-zçğıöşü])/giu, '$1$2')
+  .replace(/\s+/g, ' ')
+  .trim();
+ const stripPunct = w => String(w || '').replace(/^[«"'(„\[\{]+|[.,;:!?)"'»\]\}]+$/g, '').trim();
 
- function ensureState() {
-  state.progress ??= { activeBookKey: '', books: {} };
-  state.progress.books ??= {};
-  return state.progress;
+ function ensureStore() {
+  state.lastReadByBook ??= {};
+  return state.lastReadByBook;
  }
 
- function getBook(create = false) {
+ function savePosToState(pos) {
+  if (!currentFile || !pos) return;
+  const store = ensureStore();
+  store[currentFile] = { ...pos, file: pdfName || pos.file || '' };
+  if (pdfName) {
+   for (const [k, v] of Object.entries(store)) {
+    if (k !== currentFile && v?.file === pdfName) delete store[k];
+   }
+  }
+  try { localStorage.setItem(`anki_last_pos_${currentFile}`, JSON.stringify(pos)); } catch {}
+  updateBtn();
+ }
+
+ function loadPosFromState() {
   if (!currentFile) return null;
-  const p = ensureState();
-  let b = p.books[currentFile];
-  if (!b && pdfName) {
-   const byName = Object.values(p.books).find(x => x.file === pdfName);
-   if (byName) {
-    delete p.books[byName.key];
-    byName.key = currentFile;
-    p.books[currentFile] = byName;
-    b = byName;
-   }
+  const store = ensureStore();
+  if (store[currentFile]?.page) return store[currentFile];
+  if (pdfName) {
+   const byName = Object.values(store).find(x => x?.file === pdfName && x.page);
+   if (byName) return byName;
   }
-  if (!b && create) {
-   b = {
-    key: currentFile,
-    file: pdfName || 'Belge.pdf',
-    totalPages: pdfPageCount || 1,
-    lastPage: 1,
-    lastRatio: 0,
-    bookmarkPage: 0,
-    bookmarkRatio: 0,
-    unit: '',
-    status: 'reading',
-    note: '',
-    completedUnits: [],
-    updatedAt: Date.now(),
+  try {
+   const local = JSON.parse(localStorage.getItem(`anki_last_pos_${currentFile}`) || 'null');
+   if (local?.page) return local;
+  } catch {}
+  // İlk kez açılıyorsa ve bu kitap için alınmış notlar varsa en son notun son kelimesinden başlat
+  const bookNotes = (state.notes || []).filter(n => (n.sources?.some(s => s.key.startsWith(currentFile + ':')) || n.file === pdfName) && (n.text || '').trim());
+  const lastNote = bookNotes[bookNotes.length - 1];
+  if (lastNote) {
+   const pNum = parseInt(lastNote.sources?.[lastNote.sources.length - 1]?.page || lastNote.page) || 1;
+   const txt = cleanText(lastNote.text);
+   const words = txt.split(/\s+/).filter(Boolean);
+   const rawLast = words[words.length - 1] || '';
+   return {
+    page: pNum,
+    topPercent: 25,
+    lastWord: stripPunct(rawLast) || rawLast,
+    lastSnippet: words.slice(-3).join(' '),
+    textSnippet: txt.slice(-100),
+    file: pdfName || lastNote.file || '',
+    timestamp: 0,
    };
-   p.books[currentFile] = b;
   }
-  if (b) {
-   if (pdfName) b.file = pdfName;
-   if (pdfPageCount) b.totalPages = pdfPageCount;
-  }
-  return b || null;
+  return null;
  }
 
- function getCurrentPageAndRatio() {
+ function updateBtn() {
+  if (!btnGo) return;
+  if (pdfDoc && lastReadPos?.page) {
+   btnGo.hidden = false;
+   btnGo.title = `Son kaldığınız yere git (Sayfa ${lastReadPos.page})`;
+   const label = btnGo.querySelector('.lr-btn-page');
+   if (label) label.textContent = `s.${lastReadPos.page}`;
+  } else {
+   btnGo.hidden = true;
+  }
+ }
+
+ function recordFromSelection(range, rawText) {
+  try {
+   if (!range || !rawText || !pdfDoc) return;
+   const clean = cleanText(rawText);
+   const words = clean.split(/\s+/).filter(Boolean);
+   if (!words.length) return;
+
+   const rects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0);
+   let lastRect = rects.length ? rects[rects.length - 1] : null;
+   if (!lastRect) {
+    const endRange = range.cloneRange();
+    endRange.collapse(false);
+    const endRects = Array.from(endRange.getClientRects()).filter(r => r.width > 0 && r.height > 0);
+    lastRect = endRects[0] || endRange.getBoundingClientRect();
+   }
+
+   let paper = null;
+   const node = range.endContainer;
+   let cur = node?.nodeType === 1 ? node : node?.parentElement;
+   while (cur && !cur.classList?.contains('paper')) cur = cur.parentElement;
+   paper = cur;
+   if (!paper) return;
+
+   const pageNum = parseInt(paper.dataset.page, 10);
+   if (!pageNum || pageNum < 1) return;
+   const paperRect = paper.getBoundingClientRect();
+   if (!paperRect.height) return;
+
+   let topPercent = 20;
+   if (lastRect?.bottom) {
+    const lineY = lastRect.bottom - paperRect.top;
+    topPercent = Math.max(0, Math.min(100, (lineY / paperRect.height) * 100));
+   }
+
+   const rawLastWord = words[words.length - 1];
+   lastReadPos = {
+    page: pageNum,
+    topPercent: Number(topPercent.toFixed(2)),
+    lastWord: stripPunct(rawLastWord) || rawLastWord,
+    lastSnippet: words.slice(-3).join(' '),
+    textSnippet: clean.slice(-100),
+    timestamp: Date.now(),
+   };
+   savePosToState(lastReadPos);
+  } catch {}
+ }
+
+ function visiblePageAndPercent() {
   const papers = [...stage.querySelectorAll('.paper')];
-  if (!papers.length) return { page: 1, ratio: 0 };
+  if (!papers.length) return { page: 1, topPercent: 0 };
   const pr = panel.getBoundingClientRect();
-  const targetY = pr.top + Math.min(80, pr.height * 0.25);
-  let best = papers[0];
-  let bestDist = Infinity;
-  for (const paper of papers) {
-   const r = paper.getBoundingClientRect();
-   if (r.top <= targetY && r.bottom >= targetY) {
-    best = paper;
-    break;
-   }
-   const dist = Math.min(Math.abs(r.top - targetY), Math.abs(r.bottom - targetY));
-   if (dist < bestDist) {
-    bestDist = dist;
-    best = paper;
-   }
+  const focalY = pr.top + Math.min(240, pr.height * 0.32);
+  let target = papers[0];
+  let best = Infinity;
+  for (const p of papers) {
+   const r = p.getBoundingClientRect();
+   if (r.top <= focalY && r.bottom >= focalY) { target = p; break; }
+   const d = Math.min(Math.abs(r.top - focalY), Math.abs(r.bottom - focalY));
+   if (d < best) { best = d; target = p; }
   }
-  const page = Number(best.dataset.page) || 1;
-  const maxScroll = Math.max(1, panel.scrollHeight - panel.clientHeight);
-  const ratio = Math.max(0, Math.min(1, panel.scrollTop / maxScroll));
-  return { page, ratio };
+  const r = target.getBoundingClientRect();
+  const relTop = Math.max(0, focalY - r.top);
+  const topPercent = r.height > 0 ? Math.max(0, Math.min(100, (relTop / r.height) * 100)) : 20;
+  return { page: Number(target.dataset.page) || 1, topPercent: Number(topPercent.toFixed(2)) };
  }
 
- function decorateBookmarks() {
-  const b = getBook(false);
-  const bmPage = b?.bookmarkPage || 0;
-  for (const paper of stage.querySelectorAll('.paper')) {
-   const old = paper.querySelector('.pdf-bookmark-tag');
-   if (Number(paper.dataset.page) === bmPage && bmPage > 0) {
-    if (!old) paper.append(el('div', 'pdf-bookmark-tag', '🔖 Kaldığım yer'));
-   } else if (old) {
-    old.remove();
+ function recordFromScroll() {
+  if (navigating || !pdfDoc || pdfLoading) return;
+  clearTimeout(scrollDebounce);
+  scrollDebounce = setTimeout(() => {
+   if (navigating || !pdfDoc || pdfLoading) return;
+   const { page, topPercent } = visiblePageAndPercent();
+   // Son 45 saniye içinde metin çizildiyse kaydırma ile kaldığın yeri ezme
+   const recentSelection = lastReadPos &&
+    (lastReadPos.lastWord || lastReadPos.textSnippet) &&
+    (Date.now() - (lastReadPos.timestamp || 0) < 45000);
+   if (recentSelection) return;
+
+   const samePage = lastReadPos && lastReadPos.page === page;
+   if (samePage && Math.abs((lastReadPos.topPercent || 0) - topPercent) < 3) return;
+
+   lastReadPos = {
+    page,
+    topPercent,
+    lastWord: samePage ? (lastReadPos.lastWord || '') : '',
+    lastSnippet: samePage ? (lastReadPos.lastSnippet || '') : '',
+    textSnippet: samePage ? (lastReadPos.textSnippet || '') : '',
+    timestamp: Date.now(),
+   };
+   savePosToState(lastReadPos);
+   save().catch(() => {});
+  }, 700);
+ }
+
+ panel.addEventListener('scroll', recordFromScroll, { passive: true });
+
+ function searchSpanInList(spans, cleanLastSnippet, cleanLastWord, textSnippet) {
+  if (!spans?.length) return null;
+  if (cleanLastSnippet) {
+   const s = spans.slice().reverse().find(el => cleanText(el.textContent).toLowerCase().includes(cleanLastSnippet));
+   if (s) return s;
+  }
+  if (cleanLastWord && cleanLastWord.length >= 2) {
+   const wMatch = spans.slice().reverse().find(el => {
+    const words = cleanText(el.textContent).toLowerCase().split(/\s+/);
+    return words.some(w => stripPunct(w) === cleanLastWord);
+   });
+   if (wMatch) return wMatch;
+   const subMatch = spans.slice().reverse().find(el => cleanText(el.textContent).toLowerCase().includes(cleanLastWord));
+   if (subMatch) return subMatch;
+  }
+  if (textSnippet) {
+   const tail = cleanText(textSnippet).slice(-20).toLowerCase().trim();
+   if (tail.length >= 4) {
+    const tMatch = spans.slice().reverse().find(el => cleanText(el.textContent).toLowerCase().includes(tail));
+    if (tMatch) return tMatch;
    }
+  }
+  return null;
+ }
+
+ function clearMarkers() {
+  activeMarkerPos = null;
+  document.querySelectorAll('.last-read-marker-wrap').forEach(e => e.remove());
+  document.querySelectorAll('.last-read-word-highlight').forEach(e => e.classList.remove('last-read-word-highlight'));
+ }
+
+ function removeLastReadMarker(event) {
+  if (event) { event.stopPropagation(); event.preventDefault(); }
+  activeMarkerPos = null;
+  document.querySelectorAll('.last-read-marker-wrap').forEach(m => {
+   m.classList.add('fade-out');
+   setTimeout(() => m.remove(), 350);
+  });
+  document.querySelectorAll('.last-read-word-highlight').forEach(e => e.classList.remove('last-read-word-highlight'));
+  status('📍 Kaldığınız yer işareti kaldırıldı.');
+ }
+
+ function renderMarkerOnPaper(paper, pageNum, topPercent, lastWord) {
+  paper.querySelectorAll('.last-read-marker-wrap').forEach(e => e.remove());
+  const wrap = el('div', 'last-read-marker-wrap');
+  wrap.id = 'lastReadMarker';
+  wrap.style.top = `${topPercent}%`;
+
+  const line = el('div', 'last-read-line');
+  const badge = el('div', 'last-read-arrow-badge');
+  badge.innerHTML = `
+   <div class="last-read-arrow-icon">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
+     <path d="M5 12h14M12 5l7 7-7 7" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+   </div>
+   <div class="last-read-text">
+    <span>Kaldığınız Yer</span>
+    ${lastWord ? `<span class="last-read-word-pill" title="Son sözcük: “${esc(lastWord)}”">“${esc(lastWord)}”</span>` : ''}
+    <span class="last-read-page-pill">PDF s. ${pageNum}</span>
+   </div>
+   <button type="button" class="last-read-close-btn" title="İşareti Kaldır">✕ Kaldır</button>
+  `;
+  badge.querySelector('.last-read-close-btn').onclick = removeLastReadMarker;
+
+  wrap.append(line, badge);
+  paper.append(wrap);
+ }
+
+ async function showLastReadIndicator(pos, isAutoOpen = false) {
+  if (!pos || !pos.page || !pdfDoc) return;
+  let pageNum = Math.max(1, Math.min(pdfPageCount || 1, parseInt(pos.page, 10) || 1));
+
+  clearMarkers();
+  navigating = true;
+
+  let paper = stage.querySelector(`[data-page="${pageNum}"]`);
+  if (!paper) { navigating = false; return; }
+
+  // Sayfayı görünür alana kaydır ve metin katmanıyla birlikte çizilmesini bekle
+  const preTop = panel.scrollTop + paper.getBoundingClientRect().top - panel.getBoundingClientRect().top - 6;
+  panel.scrollTop = Math.max(0, preTop);
+
+  let layerObj = await ensurePage(pageNum);
+  let spans = layerObj?.layer ? Array.from(layerObj.layer.querySelectorAll('span')) : [];
+  if (!spans.length) {
+   for (let i = 0; i < 8; i++) {
+    await new Promise(r => setTimeout(r, 50));
+    spans = layerObj?.layer ? Array.from(layerObj.layer.querySelectorAll('span')) : [];
+    if (spans.length) break;
+   }
+  }
+
+  let topPercent = typeof pos.topPercent === 'number' && !isNaN(pos.topPercent) ? pos.topPercent : 20;
+  const cleanLastWord = stripPunct((pos.lastWord || '').toLowerCase());
+  const cleanLastSnippet = cleanText(pos.lastSnippet || '').toLowerCase();
+
+  let matchedSpan = searchSpanInList(spans, cleanLastSnippet, cleanLastWord, pos.textSnippet);
+
+  // Sonraki sayfada da ara (iki sayfaya taşan seçimler için)
+  if (!matchedSpan && pageNum < pdfPageCount && cleanLastWord) {
+   const nextLayer = await ensurePage(pageNum + 1);
+   const nextSpans = nextLayer?.layer ? Array.from(nextLayer.layer.querySelectorAll('span')) : [];
+   const nextMatch = searchSpanInList(nextSpans, cleanLastSnippet, cleanLastWord, pos.textSnippet);
+   if (nextMatch) {
+    pageNum += 1;
+    paper = stage.querySelector(`[data-page="${pageNum}"]`) || paper;
+    layerObj = nextLayer;
+    matchedSpan = nextMatch;
+    pos.page = pageNum;
+   }
+  }
+
+  if (matchedSpan && paper) {
+   matchedSpan.classList.add('last-read-word-highlight');
+   const sr = matchedSpan.getBoundingClientRect();
+   const pr = paper.getBoundingClientRect();
+   if (pr.height > 0) {
+    topPercent = Math.max(0, Math.min(100, ((sr.bottom - pr.top) / pr.height) * 100));
+   }
+  }
+
+  // Satır altı ışıklı çizgi + animasyonlu "Kaldığınız Yer" ok rozeti
+  renderMarkerOnPaper(paper, pageNum, topPercent, pos.lastWord);
+  activeMarkerPos = { page: pageNum, topPercent, lastWord: pos.lastWord || '', lastSnippet: pos.lastSnippet || '', textSnippet: pos.textSnippet || '' };
+
+  // Satırın ekranın üst %35'inde rahat okunacak yüksekliğe kaydır
+  const paperRect = paper.getBoundingClientRect();
+  const panelRect = panel.getBoundingClientRect();
+  const cardTop = panel.scrollTop + paperRect.top - panelRect.top;
+  const lineYInPage = (paper.offsetHeight * topPercent) / 100;
+  const targetScroll = cardTop + lineYInPage - (panel.clientHeight * 0.35);
+
+  panel.scrollTo({ top: Math.max(0, targetScroll), behavior: isAutoOpen ? 'auto' : 'smooth' });
+  setTimeout(() => { navigating = false; }, 550);
+
+  updateBtn();
+  if (isAutoOpen) {
+   status(`📍 Kaldığınız son yerden devam ediyorsunuz (Sayfa ${pageNum}${pos.lastWord ? ' · “' + pos.lastWord + '”' : ''})`);
+  } else {
+   status(`📍 Kaldığınız yer gösteriliyor (Sayfa ${pageNum})`);
+  }
+ }
+
+ if (btnGo) {
+  btnGo.onclick = () => {
+   if (lastReadPos?.page) showLastReadIndicator(lastReadPos, false);
+  };
+ }
+
+ async function onOpenPDF() {
+  lastReadPos = loadPosFromState();
+  updateBtn();
+  if (lastReadPos && (lastReadPos.page > 1 || lastReadPos.lastWord || (lastReadPos.topPercent || 0) > 5)) {
+   await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+   await showLastReadIndicator(lastReadPos, true);
   }
  }
 
  function refreshControls() {
-  const b = getBook(false);
-  if (bmBtn) bmBtn.disabled = !pdfDoc;
-  if (jumpBtn) {
-   const hasBm = Boolean(pdfDoc && b && b.bookmarkPage > 0);
-   jumpBtn.hidden = !hasBm;
-   if (hasBm) {
-    jumpBtn.textContent = `🔖 s.${b.bookmarkPage}`;
-    jumpBtn.title = `Yer imine git (Sayfa ${b.bookmarkPage})`;
-   }
-  }
-  decorateBookmarks();
-  renderEmptyResumeHint();
+  if (currentFile) lastReadPos = loadPosFromState();
+  updateBtn();
  }
 
- function renderEmptyResumeHint() {
-  const empty = stage.querySelector('.empty');
-  if (!empty) return;
-  let hint = empty.querySelector('.resume-hint');
-  const p = ensureState();
-  const last = p.books[p.activeBookKey] || Object.values(p.books).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
-  if (!last) {
-   hint?.remove();
-   return;
-  }
-  if (!hint) {
-   hint = el('div', 'resume-hint');
-   empty.append(hint);
-  }
-  const page = last.bookmarkPage || last.lastPage || 1;
-  const parts = [`Son çalışılan: ${last.file}`, `Sayfa ${page}${last.totalPages ? ' / ' + last.totalPages : ''}`];
-  if (last.unit) parts.push(last.unit);
-  hint.textContent = parts.join(' · ');
+ function decoratePage(paper, number) {
+  if (!activeMarkerPos || activeMarkerPos.page !== number || !paper) return;
+  const layer = paper.querySelector('.textLayer');
+  const spans = layer ? Array.from(layer.querySelectorAll('span')) : [];
+  const matched = searchSpanInList(spans, cleanText(activeMarkerPos.lastSnippet).toLowerCase(), stripPunct((activeMarkerPos.lastWord || '').toLowerCase()), activeMarkerPos.textSnippet);
+  if (matched) matched.classList.add('last-read-word-highlight');
+  renderMarkerOnPaper(paper, number, activeMarkerPos.topPercent, activeMarkerPos.lastWord);
  }
 
- async function jumpTo(pageNum, ratio = null) {
-  if (!pdfDoc || !pdfPageCount) {
-   status('Önce bir PDF yükle.');
-   return;
-  }
-  const n = Math.max(1, Math.min(pdfPageCount, Math.round(Number(pageNum) || 1)));
-  const paper = stage.querySelector(`[data-page="${n}"]`);
-  if (!paper) return;
-  restoring = true;
-  if (typeof ratio === 'number' && ratio > 0) {
-   const maxScroll = Math.max(0, panel.scrollHeight - panel.clientHeight);
-   const targetTop = Math.round(ratio * maxScroll);
-   const r = paper.getBoundingClientRect();
-   const pr = panel.getBoundingClientRect();
-   const paperTop = panel.scrollTop + r.top - pr.top - 6;
-   const paperBottom = paperTop + r.height;
-   // Kayıtlı oran bu sayfa aralığındaysa tam satırına git; değilse sayfa başına git
-   panel.scrollTop = (targetTop >= paperTop - 40 && targetTop <= paperBottom) ? targetTop : Math.max(0, paperTop);
-  } else {
-   panel.scrollTo({
-    top: Math.max(0, panel.scrollTop + paper.getBoundingClientRect().top - panel.getBoundingClientRect().top - 6),
-    behavior: 'auto',
-   });
-  }
-  await ensurePage(n);
-  decorateBookmarks();
-  paper.animate([{ outline: '3px solid #2855dc' }, { outline: '3px solid transparent' }], { duration: 900 });
-  setTimeout(() => { restoring = false; }, 350);
-  status(`PDF Sayfa ${n} / ${pdfPageCount}`);
- }
-
- async function setBookmarkNow() {
-  if (!pdfDoc) {
-   status('Önce bir PDF yükle.');
-   return;
-  }
-  const b = getBook(true);
-  const { page, ratio } = getCurrentPageAndRatio();
-  b.bookmarkPage = page;
-  b.bookmarkRatio = ratio;
-  b.lastPage = page;
-  b.lastRatio = ratio;
-  b.updatedAt = Date.now();
-  ensureState().activeBookKey = b.key;
-  refreshControls();
-  await save();
-  status(`Yer imi kaydedildi: Sayfa ${page} / ${pdfPageCount}`);
- }
-
- if (bmBtn) bmBtn.onclick = setBookmarkNow;
- if (jumpBtn) jumpBtn.onclick = () => {
-  const b = getBook(false);
-  if (b?.bookmarkPage) {
-   b.lastPage = b.bookmarkPage;
-   b.lastRatio = b.bookmarkRatio;
-   save().catch(() => {});
-   jumpTo(b.bookmarkPage, b.bookmarkRatio);
-  }
- };
-
- // Okurken son sayfayı sessizce hatırla (Mac ↔ iPad)
- panel.addEventListener('scroll', () => {
-  if (restoring || !pdfDoc || pdfLoading) return;
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-   if (restoring || !pdfDoc || pdfLoading) return;
-   const b = getBook(true);
-   if (!b) return;
-   const { page, ratio } = getCurrentPageAndRatio();
-   if (b.lastPage === page && Math.abs((b.lastRatio || 0) - ratio) < 0.015) return;
-   b.lastPage = page;
-   b.lastRatio = ratio;
-   b.updatedAt = Date.now();
-   ensureState().activeBookKey = b.key;
-   refreshControls();
-   save().catch(() => {});
-  }, 1200);
- }, { passive: true });
-
- async function onOpenPDF() {
-  restoring = true;
-  const hadRecord = Boolean(ensureState().books[currentFile] || (pdfName && Object.values(ensureState().books).some(x => x.file === pdfName)));
-  const b = getBook(true);
-  ensureState().activeBookKey = b.key;
-  b.updatedAt = Date.now();
-  refreshControls();
-  if (hadRecord && (b.lastPage > 1 || b.bookmarkPage > 1 || (b.lastRatio || 0) > 0.02)) {
-   const targetPage = b.lastPage > 1 ? b.lastPage : b.bookmarkPage;
-   const targetRatio = b.lastPage > 1 ? b.lastRatio : b.bookmarkRatio;
-   // layout.js sayfa genişliklerini uyguladıktan sonra tam konuma kaydır
-   await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-   await jumpTo(targetPage, targetRatio);
-   status(`${pdfName} · Sayfa ${targetPage} konumundan devam edildi.`);
-  } else {
-   setTimeout(() => { restoring = false; }, 350);
-  }
- }
-
- // İlerleme ve Kitap Takip Penceresi
- const dialog = el('dialog', 'reader-dialog');
- const top = el('div', 'exam-top');
- const dTitle = el('h2', '', 'Kaldığım Yer & İlerleme');
- dTitle.style.fontSize = '17px';
- top.append(dTitle, button('Kapat', () => dialog.close()));
- const body = el('div', 'exam-body');
- dialog.append(top, body);
- document.body.append(dialog);
-
- function noteCountFor(file) {
-  return (state.notes || []).filter(n => n.file === file).length;
- }
-
- function renderModal() {
-  body.replaceChildren();
-  const p = ensureState();
-  const current = getBook(false);
-  const allBooks = Object.values(p.books).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  const active = current || p.books[p.activeBookKey] || allBooks[0];
-
-  if (!active) {
-   body.append(el('p', 'hint', 'Henüz kayıtlı çalışma ilerlemesi yok. Bir PDF yükleyip okumaya başladığında kaldığın sayfa, yer imleri ve ünite ilerlemen burada tutulur.'));
-   return;
-  }
-
-  const card = el('div', 'progress-active');
-  const page = active.bookmarkPage || active.lastPage || 1;
-  const total = active.totalPages || 1;
-  const pct = Math.min(100, Math.max(0, Math.round((page / total) * 100)));
-
-  const head = el('div', 'progress-head');
-  const nameEl = el('strong', '', active.file);
-  const pctEl = el('span', 'pill', `%${pct}`);
-  pctEl.style.float = 'none';
-  head.append(nameEl, pctEl);
-
-  const metaLine = el('div', 'hint', `Son sayfa: ${active.lastPage || 1} / ${total}` + (active.bookmarkPage ? ` · Yer imi: Sayfa ${active.bookmarkPage}` : '') + ` · ${noteCountFor(active.file)} not`);
-  const bar = el('progress');
-  bar.max = total;
-  bar.value = page;
-  bar.style.margin = '8px 0 12px';
-
-  const fields = el('div', 'exam-fields');
-  fields.style.margin = '8px 0';
-
-  const unitLabel = el('label', '', 'Aktif ünite / konu');
-  const unitInput = el('input');
-  unitInput.type = 'text';
-  unitInput.value = active.unit || '';
-  unitInput.placeholder = 'Örn: Ünite 5 · Aydın Sayılı';
-  unitInput.onchange = () => { active.unit = unitInput.value.trim(); active.updatedAt = Date.now(); save().catch(() => {}); };
-  unitLabel.append(unitInput);
-
-  const statusLabel = el('label', '', 'Çalışma durumu');
-  const statusSelect = el('select');
-  for (const [val, txt] of Object.entries(STATUS_LABELS)) {
-   const o = el('option', '', txt);
-   o.value = val;
-   statusSelect.append(o);
-  }
-  statusSelect.value = active.status || 'reading';
-  statusSelect.onchange = () => { active.status = statusSelect.value; active.updatedAt = Date.now(); save().catch(() => {}); renderModal(); };
-  statusLabel.append(statusSelect);
-
-  const noteLabel = el('label', '', 'Kaldığım yer hatırlatması');
-  noteLabel.style.gridColumn = '1 / -1';
-  const noteInput = el('input');
-  noteInput.type = 'text';
-  noteInput.value = active.note || '';
-  noteInput.placeholder = 'Örn: Sayfa 109 Aydın Sayılı paragrafı bitti, rasathaneler başlıyor';
-  noteInput.onchange = () => { active.note = noteInput.value.trim(); active.updatedAt = Date.now(); save().catch(() => {}); };
-  noteLabel.append(noteInput);
-
-  fields.append(unitLabel, statusLabel, noteLabel);
-
-  const unitWrap = el('div', 'unit-chips');
-  unitWrap.append(el('span', 'hint', 'Tamamlanan üniteler: '));
-  const doneSet = new Set(active.completedUnits || []);
-  for (let u = 1; u <= 8; u++) {
-   const chip = button(`Ü${u}`, () => {
-    if (doneSet.has(u)) doneSet.delete(u);
-    else doneSet.add(u);
-    active.completedUnits = [...doneSet].sort((a, b) => a - b);
-    active.updatedAt = Date.now();
-    save().catch(() => {});
-    renderModal();
-   });
-   chip.setAttribute('aria-pressed', String(doneSet.has(u)));
-   unitWrap.append(chip);
-  }
-
-  const actions = el('div', 'actions');
-  if (current && current.key === active.key) {
-   actions.append(button(`Kaldığım yere git (s.${page})`, async () => {
-    dialog.close();
-    await jumpTo(active.bookmarkPage || active.lastPage || 1, active.bookmarkPage ? active.bookmarkRatio : active.lastRatio);
-   }, 'primary'));
-   actions.append(button('Şimdi yer imi koy', async () => {
-    await setBookmarkNow();
-    renderModal();
-   }));
-  }
-
-  card.append(head, metaLine, bar, fields, unitWrap, actions);
-  body.append(card);
-
-  if (allBooks.length > 0) {
-   const h3 = el('h3', '', `Tüm Çalışmalar (${allBooks.length})`);
-   h3.style.cssText = 'font-size:15px;margin:18px 0 8px';
-   body.append(h3);
-   const list = el('div', 'progress-list');
-   allBooks.forEach(item => {
-    const row = el('div', 'progress-item');
-    const itemPage = item.bookmarkPage || item.lastPage || 1;
-    const itemTotal = item.totalPages || 1;
-    const itemPct = Math.min(100, Math.max(0, Math.round((itemPage / itemTotal) * 100)));
-    const info = el('div', 'progress-info');
-    info.append(el('strong', '', item.file));
-    const sub = [
-     `Sayfa ${itemPage}/${itemTotal} (%${itemPct})`,
-     STATUS_LABELS[item.status] || 'Okunuyor',
-     item.unit,
-     item.note,
-     `${noteCountFor(item.file)} not`,
-    ].filter(Boolean).join(' · ');
-    info.append(el('div', 'hint', sub));
-    const rowActions = el('div', 'actions');
-    rowActions.style.marginTop = '0';
-    if (current && current.key === item.key) {
-     rowActions.append(button('Git', async () => {
-      dialog.close();
-      await jumpTo(item.bookmarkPage || item.lastPage || 1, item.bookmarkPage ? item.bookmarkRatio : item.lastRatio);
-     }, 'primary'));
-    }
-    rowActions.append(button('Sil', async () => {
-     delete p.books[item.key];
-     if (p.activeBookKey === item.key) p.activeBookKey = '';
-     refreshControls();
-     await save();
-     renderModal();
-    }, 'danger'));
-    row.append(info, rowActions);
-    list.append(row);
-   });
-   body.append(list);
-  }
- }
-
- if (openBtn) openBtn.onclick = () => { renderModal(); dialog.showModal(); };
-
- return { onOpenPDF, refreshControls, decoratePage: decorateBookmarks, jumpTo };
+ return { onOpenPDF, refreshControls, recordFromSelection, showLastReadIndicator, removeLastReadMarker, decoratePage };
 })();
