@@ -211,7 +211,7 @@ window.Exams=(()=>{
     unitInput.placeholder='Sınav adı (isteğe bağlı, örn. 3. Ünite)';
     return;
    }
-   unitInput.placeholder=detectedUnits.length?`Örn. 3 veya 1-3 (Mevcut: ${detectedUnits[0].num}–${detectedUnits.at(-1)})`:'Örn. 3 veya 1-3';
+   unitInput.placeholder=detectedUnits.length?`Örn. 3 veya 1-3 (Mevcut: ${detectedUnits[0].num}–${detectedUnits.at(-1).num})`:'Örn. 3 veya 1-3';
    if(fallbackPageMode){
     firstLabel.hidden=lastLabel.hidden=false;first.disabled=last.disabled=false;
     return;
