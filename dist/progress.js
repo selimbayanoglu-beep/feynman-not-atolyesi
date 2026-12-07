@@ -144,32 +144,42 @@ window.StudyProgress = (() => {
   return { page: Number(target.dataset.page) || 1, topPercent: Number(topPercent.toFixed(2)) };
  }
 
+ function commitScrollPosition() {
+  if (navigating || !pdfDoc || pdfLoading) return false;
+  const { page, topPercent } = visiblePageAndPercent();
+  // Son 45 saniye içinde metin çizildiyse kaydırma ile kaldığın yeri ezme
+  const recentSelection = lastReadPos &&
+   (lastReadPos.lastWord || lastReadPos.textSnippet) &&
+   (Date.now() - (lastReadPos.timestamp || 0) < 45000);
+  if (recentSelection) return false;
+
+  const samePage = lastReadPos && lastReadPos.page === page;
+  if (samePage && Math.abs((lastReadPos.topPercent || 0) - topPercent) < 3) return false;
+
+  lastReadPos = {
+   page,
+   topPercent,
+   lastWord: samePage ? (lastReadPos.lastWord || '') : '',
+   lastSnippet: samePage ? (lastReadPos.lastSnippet || '') : '',
+   textSnippet: samePage ? (lastReadPos.textSnippet || '') : '',
+   timestamp: Date.now(),
+  };
+  savePosToState(lastReadPos);
+  return true;
+ }
+
  function recordFromScroll() {
   if (navigating || !pdfDoc || pdfLoading) return;
   clearTimeout(scrollDebounce);
   scrollDebounce = setTimeout(() => {
-   if (navigating || !pdfDoc || pdfLoading) return;
-   const { page, topPercent } = visiblePageAndPercent();
-   // Son 45 saniye içinde metin çizildiyse kaydırma ile kaldığın yeri ezme
-   const recentSelection = lastReadPos &&
-    (lastReadPos.lastWord || lastReadPos.textSnippet) &&
-    (Date.now() - (lastReadPos.timestamp || 0) < 45000);
-   if (recentSelection) return;
+   if (commitScrollPosition()) save().catch(() => {});
+  }, 500);
+ }
 
-   const samePage = lastReadPos && lastReadPos.page === page;
-   if (samePage && Math.abs((lastReadPos.topPercent || 0) - topPercent) < 3) return;
-
-   lastReadPos = {
-    page,
-    topPercent,
-    lastWord: samePage ? (lastReadPos.lastWord || '') : '',
-    lastSnippet: samePage ? (lastReadPos.lastSnippet || '') : '',
-    textSnippet: samePage ? (lastReadPos.textSnippet || '') : '',
-    timestamp: Date.now(),
-   };
-   savePosToState(lastReadPos);
-   save().catch(() => {});
-  }, 700);
+ function flush() {
+  clearTimeout(scrollDebounce);
+  scrollDebounce = 0;
+  return commitScrollPosition();
  }
 
  panel.addEventListener('scroll', recordFromScroll, { passive: true });
@@ -347,5 +357,5 @@ window.StudyProgress = (() => {
   renderMarkerOnPaper(paper, number, activeMarkerPos.topPercent, activeMarkerPos.lastWord);
  }
 
- return { onOpenPDF, refreshControls, recordFromSelection, showLastReadIndicator, removeLastReadMarker, decoratePage };
+ return { onOpenPDF, refreshControls, recordFromSelection, showLastReadIndicator, removeLastReadMarker, flush, decoratePage };
 })();
