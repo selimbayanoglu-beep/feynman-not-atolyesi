@@ -113,7 +113,7 @@ async function ensurePage(number){
   const vp=page.getViewport({scale:1.5}),canvas=el('canvas'),ink=el('canvas','ink');canvas.width=ink.width=Math.ceil(vp.width);canvas.height=ink.height=Math.ceil(vp.height);
   paper.replaceChildren(canvas,ink,el('div','pdf-page-number','PDF sayfa '+number));paper.style.aspectRatio=canvas.width+'/'+canvas.height;
   await page.render({canvasContext:canvas.getContext('2d'),viewport:vp}).promise;if(version!==loadVersion)return;
-  const content=await page.getTextContent();await attachDrawing(ink,canvas,[],number,pdfName,currentFile,content,vp);recoverNoteLinks();page.cleanup();if(!selecting){const bounds=$('pages').getBoundingClientRect();for(const [n,p] of pageLayers){const r=p.canvas.parentElement.getBoundingClientRect();if(n!==number&&(r.bottom<bounds.top-800||r.top>bounds.bottom+800))releasePage(n)}}return pageLayers.get(number);
+  const content=await page.getTextContent();await attachDrawing(ink,canvas,[],number,pdfName,currentFile,content,vp);recoverNoteLinks();window.StudyProgress?.decoratePage?.();page.cleanup();if(!selecting){const bounds=$('pages').getBoundingClientRect();for(const [n,p] of pageLayers){const r=p.canvas.parentElement.getBoundingClientRect();if(n!==number&&(r.bottom<bounds.top-800||r.top>bounds.bottom+800))releasePage(n)}}return pageLayers.get(number);
  };
  const result=renderQueue.then(task);renderQueue=result.catch(e=>status('Sayfa açılamadı: '+e.message));return result;
 }
@@ -129,7 +129,7 @@ async function openPDF(bytes,name){
  const old=pdfDoc;for(const n of [...pageLayers.keys()])releasePage(n);pageLayers.clear();const stage=$('pagesStage')||$('pages');stage.replaceChildren();pdfDoc=doc;pdfName=name;currentFile=doc.fingerprints[0];pdfPageCount=doc.numPages;if(old)await old.destroy();
  const fragment=document.createDocumentFragment();for(let n=1;n<=doc.numPages;n++){const paper=el('div','paper');paper.dataset.page=n;paper.style.width='100%';paper.style.aspectRatio=Math.ceil(vp.width)+'/'+Math.ceil(vp.height);paper.append(el('div','pdf-page-number','PDF sayfa '+n));fragment.append(paper)}stage.append(fragment);$('pages').scrollTop=0;$('pages').scrollLeft=0;
  pdfObserver=new IntersectionObserver(entries=>{for(const e of entries){const n=Number(e.target.dataset.page);if(e.isIntersecting)ensurePage(n).catch(()=>{});else releasePage(n)}},{root:$('pages'),rootMargin:'700px 0px'});for(const paper of stage.children)pdfObserver.observe(paper);
- await ensurePage(1);refreshMarkControls();window.PdfNav?.reset(doc.numPages);status(name+' · '+doc.numPages+' sayfa · Görünen sayfalar hazır.');return true;
+ await ensurePage(1);refreshMarkControls();window.PdfNav?.reset(doc.numPages);status(name+' · '+doc.numPages+' sayfa · Görünen sayfalar hazır.');await window.StudyProgress?.onOpenPDF?.();return true;
  }finally{if(version===loadVersion)pdfLoading=false}
 }
 function extractLines(items){
@@ -222,7 +222,7 @@ $('restoreReset').onclick=async()=>{try{
 async function loadWorkspace(remote){
  const nextState=await read('state');
  if(nextState){state=nextState;state.takenNotes??=[];if(mergeLegacyTakenNotes())save().catch(()=>{})}
- resetBackupAvailable=!!await read('resetBackup');render();
+ resetBackupAvailable=!!await read('resetBackup');render();window.StudyProgress?.refreshControls?.();
  const pdf=await read('pdf');
  if(pdf&&(!remote||pdf.name!==pdfName)){await openPDF(pdf.bytes,pdf.name)}
  else if(remote){for(const p of pageLayers.values())p.redraw()}
