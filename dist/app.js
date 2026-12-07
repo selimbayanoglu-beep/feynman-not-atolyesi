@@ -76,6 +76,7 @@ async function deleteLinked(noteIds,keys=[],cardIds=[],takenIds=[]){
  if(!notes.length&&!cards.length&&!strokes.length&&!taken.length){status('Silinecek bağlı kayıt yok.');return}
  state.linkedDeletion={notes,cards,strokes,taken};delete state.markBackup;
  state.notes=state.notes.filter(n=>!ids.has(n.id));state.cards=state.cards.filter(c=>!cards.includes(c));state.takenNotes=(state.takenNotes||[]).filter(t=>!taken.includes(t));
+ window.StudyProgress?.onNotesRemoved?.(noteIds);
  for(const p of pageLayers.values())p.redraw();getSelection().removeAllRanges();render();await save();status(`${notes.length} not, ${taken.length} 03 Notlarım, ${cards.length} kart ve bağlı PDF işaretleri silindi. “Geri al” ile geri getirebilirsin.`);
 }
 $('clearMarks').onclick=async()=>{if(!currentFile)return;const file=pdfName;const ids=state.notes.filter(n=>n.sources?.length?n.sources.some(r=>r.key.startsWith(currentFile+':')):n.file===file).map(n=>n.id);const takenIds=(state.takenNotes||[]).filter(t=>ids.includes(t.noteId)||t.file===file).map(t=>t.id);await deleteLinked(ids,Object.keys(state.strokes).filter(k=>k.startsWith(currentFile+':')),[],takenIds)};
@@ -354,12 +355,14 @@ document.addEventListener('pointerup',e=>{
  if(!segments.length)return;
  const combined=document.createElement('canvas');combined.width=Math.max(...segments.map(s=>s.crop.width));combined.height=segments.reduce((h,s)=>h+s.crop.height+12,0)-12;const ctx=combined.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,combined.width,combined.height);let y=0;segments.forEach(s=>{ctx.drawImage(s.crop,0,y);y+=s.crop.height+12});
  const noteText=segments.map(s=>s.text).join('\n\n');
- window.StudyProgress?.recordFromSelection?.(range,noteText);
- state.notes.push({id:crypto.randomUUID(),sources:segments.map(s=>({key:s.p.key,strokeId:s.strokeId,page:s.p.page,top:s.top})),file:segments[0].p.file,page:segments.length===1?segments[0].p.page:segments[0].p.page+'–'+segments.at(-1).p.page,text:noteText,kind:'highlight',color:selectionColor,image:combined.toDataURL('image/png')});selection.removeAllRanges();render();const nList=$('notes');if(nList)nList.scrollTop=nList.scrollHeight;save().catch(()=>{});
+ const noteId=crypto.randomUUID();
+ state.notes.push({id:noteId,sources:segments.map(s=>({key:s.p.key,strokeId:s.strokeId,page:s.p.page,top:s.top})),file:segments[0].p.file,page:segments.length===1?segments[0].p.page:segments[0].p.page+'–'+segments.at(-1).p.page,text:noteText,kind:'highlight',color:selectionColor,image:combined.toDataURL('image/png')});
+ window.StudyProgress?.recordFromSelection?.(range,noteText,noteId);
+ selection.removeAllRanges();render();const nList=$('notes');if(nList)nList.scrollTop=nList.scrollHeight;save().catch(()=>{});
 });
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(activeGeneration||window.Exams?.busy||pdfLoading){status('Önce devam eden işlemi bitir veya durdur.');e.target.value='';return}try{const bytes=await f.arrayBuffer();if(await openPDF(bytes,f.name))await write('pdf',{bytes,name:f.name})}catch(err){status('PDF açılamadı: '+(err.name==='InvalidPDFException'?'Dosya geçerli bir PDF değil veya bozulmuş. Mevcut çalışma korundu.':err.message))}finally{e.target.value=''}};
 let shouldCleanWrappedNotes=false,pendingVersionWrite=false;
-async function initializeVersion(){if(!window.ServerSync?.enabled)await ready;const v=await read('workspaceVersion');if(v!=='v38'){pendingVersionWrite=true;if(v!=='v36'&&v!=='v37')shouldCleanWrappedNotes=true}}
+async function initializeVersion(){if(!window.ServerSync?.enabled)await ready;const v=await read('workspaceVersion');if(v!=='v39'){pendingVersionWrite=true;if(v!=='v36'&&v!=='v37'&&v!=='v38')shouldCleanWrappedNotes=true}}
 async function saveNow(){
  const b=$('saveNow');if(!b||b.disabled)return;b.disabled=true;
  try{const focused=document.activeElement;if(focused?.matches?.('textarea,[contenteditable]')){const txt=focused.isContentEditable?focused.innerText.replace(/\n$/,''):focused.value;const card=focused.closest('.taken-note');if(!card||txt!==undefined)focused.dispatchEvent(new Event('input',{bubbles:true}))}await save()}
@@ -380,10 +383,10 @@ async function loadWorkspace(remote){
   state=nextState;state.takenNotes??=[];
   let changed=mergeLegacyTakenNotes();
   if(shouldCleanWrappedNotes){shouldCleanWrappedNotes=false;if(cleanWrappedNotes())changed=true}
-  if(pendingVersionWrite){pendingVersionWrite=false;write('workspaceVersion','v38').catch(()=>{})}
+  if(pendingVersionWrite){pendingVersionWrite=false;write('workspaceVersion','v39').catch(()=>{})}
   if(changed)save().catch(()=>{});
  }else if(pendingVersionWrite){
-  shouldCleanWrappedNotes=false;pendingVersionWrite=false;write('workspaceVersion','v38').catch(()=>{});
+  shouldCleanWrappedNotes=false;pendingVersionWrite=false;write('workspaceVersion','v39').catch(()=>{});
  }
  resetBackupAvailable=!!await read('resetBackup');render();window.StudyProgress?.refreshControls?.();
  const pdf=await read('pdf');

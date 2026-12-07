@@ -105,7 +105,7 @@
   hScrub.addEventListener('dblclick',()=>{panRatio=0.5;applyZoom()});
  }
  panel.addEventListener('scroll',()=>{if(panel.scrollLeft!==0)panel.scrollLeft=0},{passive:true});
- function change(next){const old=zoom;zoom=clamp(50,300,next);if(zoom<=100)panRatio=0.5;const top=panel.scrollTop;applyZoom();panel.scrollTop=top*zoom/old;persist()}
+ function change(next){const old=zoom;zoom=clamp(50,300,next);if(zoom<=100)panRatio=0.5;window.StudyProgress?.pauseScroll?.(600);const top=panel.scrollTop;applyZoom();panel.scrollTop=top*zoom/old;persist()}
  const minus=button('−',()=>change(zoom-5)),plus=button('+',()=>change(zoom+5)),fit=button('Sığdır',()=>change(100));minus.setAttribute('aria-label','PDF küçült');plus.setAttribute('aria-label','PDF büyüt');minus.title='PDF küçült (-%5)';plus.title='PDF büyüt (+%5)';controls.append(minus,value,plus,fit);document.querySelector('[aria-label="Fosforlu kalem rengi"]').after(controls);
  let zoomRaf=0;const scheduleZoom=()=>{cancelAnimationFrame(zoomRaf);zoomRaf=requestAnimationFrame(applyZoom)};
  new ResizeObserver(scheduleZoom).observe(panel);new MutationObserver(scheduleZoom).observe(stage,{childList:true});applyZoom();
