@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>tr.notatolyesi.tailscale</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/homebrew/opt/tailscale/bin/tailscaled</string>
+		<string>--tun=userspace-networking</string>
+		<string>--statedir=/Users/selim/Library/Application Support/tailscale-user</string>
+		<string>--socket=/Users/selim/Library/Application Support/tailscale-user/tailscaled.sock</string>
+		<string>--port=41641</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/tmp/not-atolyesi-tailscale.log</string>
+	<key>StandardOutPath</key>
+	<string>/tmp/not-atolyesi-tailscale.log</string>
+</dict>
+</plist>
