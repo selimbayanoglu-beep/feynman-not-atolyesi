@@ -47,17 +47,61 @@ window.StudyProgress = (() => {
   return all.filter(n => parseInt(n.sources?.[n.sources.length - 1]?.page || n.page, 10) === targetPage);
  }
 
+ // Notun son vurgusunun (stroke.rects) tam piksel koordinatlarını çıkar
+ function resolveNoteAnchor(note) {
+  if (!note?.sources?.length) return null;
+  const lastSrc = note.sources[note.sources.length - 1];
+  const pageNum = parseInt(lastSrc.page, 10) || parseInt(note.page, 10) || 1;
+  const strokes = state.strokes?.[lastSrc.key] || [];
+  const stroke = strokes.find(s => s.id === lastSrc.strokeId);
+  const rects = stroke?.rects;
+  if (rects?.length) {
+   let lastRect = rects[0];
+   for (const r of rects) {
+    if ((r.y + r.h) > (lastRect.y + lastRect.h) + 1 || (Math.abs((r.y + r.h) - (lastRect.y + lastRect.h)) <= 1 && (r.x + r.w) > (lastRect.x + lastRect.w))) {
+     lastRect = r;
+    }
+   }
+   const pLayer = pageLayers.get(pageNum);
+   const estH = pLayer?.ink?.height || 1212;
+   return {
+    page: pageNum,
+    strokeKey: lastSrc.key,
+    strokeId: lastSrc.strokeId,
+    bottomPx: lastRect.y + lastRect.h,
+    lastRect,
+    topPercent: Number(Math.max(0, Math.min(100, ((lastRect.y + lastRect.h) / estH) * 100)).toFixed(2)),
+   };
+  }
+  if (typeof lastSrc.top === 'number') {
+   const pLayer = pageLayers.get(pageNum);
+   const estH = pLayer?.ink?.height || 1212;
+   return {
+    page: pageNum,
+    strokeKey: lastSrc.key,
+    strokeId: lastSrc.strokeId,
+    bottomPx: lastSrc.top + 18,
+    lastRect: null,
+    topPercent: Number(Math.max(0, Math.min(100, ((lastSrc.top + 18) / estH) * 100)).toFixed(2)),
+   };
+  }
+  return null;
+ }
+
  function notePosFallback(targetPage) {
   const candidates = bookNotesList(targetPage);
   const lastNote = candidates[candidates.length - 1];
   if (!lastNote) return null;
-  const pNum = parseInt(lastNote.sources?.[lastNote.sources.length - 1]?.page || lastNote.page, 10) || 1;
+  const anchor = resolveNoteAnchor(lastNote);
+  const pNum = anchor?.page || parseInt(lastNote.sources?.[lastNote.sources.length - 1]?.page || lastNote.page, 10) || 1;
   const txt = cleanText(lastNote.text);
   const words = txt.split(/\s+/).filter(Boolean);
   const rawLast = words[words.length - 1] || '';
   return {
    page: pNum,
-   topPercent: 50,
+   topPercent: anchor?.topPercent ?? 50,
+   bottomPx: anchor?.bottomPx ?? null,
+   strokeId: anchor?.strokeId || '',
    lastWord: stripPunct(rawLast) || rawLast,
    lastSnippet: words.slice(-4).join(' '),
    textSnippet: txt.slice(-120),
@@ -95,7 +139,6 @@ window.StudyProgress = (() => {
    } catch {}
   }
   if (pos) {
-   // Eski otomatik kaydırma ('scroll') kaydı varsa ve kitapta alınmış notlar bulunuyorsa son nottan devam et
    if (pos.source === 'scroll') {
     const recovered = notePosFallback(0);
     if (recovered) { savePosToState(recovered); return recovered; }
@@ -108,6 +151,20 @@ window.StudyProgress = (() => {
    if (orphanedNote) {
     const recovered = notePosFallback(0);
     if (recovered) { savePosToState(recovered); return recovered; }
+   }
+   // Seçim notunun gerçek sayfa/stroke konumu varsa sayfa kaymasını onar
+   if (pos.source === 'selection' && pos.noteId) {
+    const owner = (state.notes || []).find(n => n.id === pos.noteId);
+    const anchor = owner ? resolveNoteAnchor(owner) : null;
+    if (anchor) {
+     pos = {
+      ...pos,
+      page: anchor.page,
+      bottomPx: anchor.bottomPx,
+      strokeId: anchor.strokeId,
+      topPercent: anchor.topPercent,
+     };
+    }
    }
    if (!pos.lastWord) {
     const noteMatch = notePosFallback(parseInt(pos.page, 10));
@@ -131,57 +188,44 @@ window.StudyProgress = (() => {
   }
  }
 
- function recordFromSelection(range, rawText, noteId = '') {
+ function recordFromSelection(range, rawText, noteId = '', exactAnchor = null) {
   try {
-   if (!range || !rawText || !pdfDoc) return;
+   if (!rawText || !pdfDoc) return;
    const clean = cleanText(rawText);
    const words = clean.split(/\s+/).filter(Boolean);
    if (!words.length || (clean.length < 10 && words.length < 2)) return;
 
-   let paper = null;
-   const node = range.endContainer;
-   let cur = node?.nodeType === 1 ? node : node?.parentElement;
-   while (cur && !cur.classList?.contains('paper')) cur = cur.parentElement;
-   paper = cur;
-   if (!paper) return;
+   let pageNum = exactAnchor?.page || 0;
+   let topPercent = 20;
+   let bottomPx = exactAnchor?.bottomPx ?? null;
+   let paper = pageNum ? stage.querySelector(`[data-page="${pageNum}"]`) : null;
 
-   const pageNum = parseInt(paper.dataset.page, 10);
-   if (!pageNum || pageNum < 1) return;
-   const paperRect = paper.getBoundingClientRect();
-   if (!paperRect.height) return;
-
-   let lastBottom = 0;
-   const layer = paper.querySelector('.textLayer');
-   if (layer) {
-    for (const span of layer.querySelectorAll('span')) {
-     const tn = span.firstChild;
-     if (!tn || tn.nodeType !== Node.TEXT_NODE || !tn.textContent.trim()) continue;
-     try {
-      if (!range.intersectsNode(tn)) continue;
-      const part = document.createRange();
-      part.selectNodeContents(tn);
-      if (range.startContainer === tn) part.setStart(tn, range.startOffset);
-      if (range.endContainer === tn) part.setEnd(tn, range.endOffset);
-      if (part.collapsed || !part.toString().trim()) continue;
-      const rect = part.getBoundingClientRect();
-      if (rect.height > 0 && rect.bottom > lastBottom) lastBottom = rect.bottom;
-     } catch {}
+   if (exactAnchor?.bottomPx && exactAnchor?.pageHeight) {
+    topPercent = Math.max(0, Math.min(100, (exactAnchor.bottomPx / exactAnchor.pageHeight) * 100));
+   } else if (range) {
+    const node = range.endContainer;
+    let cur = node?.nodeType === 1 ? node : node?.parentElement;
+    while (cur && !cur.classList?.contains('paper')) cur = cur.parentElement;
+    paper = cur;
+    if (!paper) return;
+    pageNum = parseInt(paper.dataset.page, 10);
+    if (!pageNum || pageNum < 1) return;
+    const paperRect = paper.getBoundingClientRect();
+    if (!paperRect.height) return;
+    const rects = Array.from(range.getClientRects()).filter(r => r.width > 0.5 && r.height > 0.5);
+    const lastBottom = rects.length ? rects[rects.length - 1].bottom : 0;
+    if (lastBottom) {
+     topPercent = Math.max(0, Math.min(100, ((lastBottom - paperRect.top) / paperRect.height) * 100));
     }
    }
-   if (!lastBottom) {
-    const rects = Array.from(range.getClientRects()).filter(r => r.width > 0.5 && r.height > 0.5);
-    lastBottom = rects.length ? rects[rects.length - 1].bottom : 0;
-   }
-
-   let topPercent = 20;
-   if (lastBottom) {
-    topPercent = Math.max(0, Math.min(100, ((lastBottom - paperRect.top) / paperRect.height) * 100));
-   }
+   if (!pageNum || pageNum < 1) return;
 
    const rawLastWord = words[words.length - 1];
    lastReadPos = {
     page: pageNum,
     topPercent: Number(topPercent.toFixed(2)),
+    bottomPx: bottomPx !== null ? Number(bottomPx.toFixed(2)) : null,
+    strokeId: exactAnchor?.strokeId || '',
     lastWord: stripPunct(rawLastWord) || rawLastWord,
     lastSnippet: words.slice(-4).join(' '),
     textSnippet: clean.slice(-120),
@@ -191,7 +235,7 @@ window.StudyProgress = (() => {
    };
    savePosToState(lastReadPos);
 
-   if (document.getElementById('lastReadMarker')) {
+   if (paper && document.getElementById('lastReadMarker')) {
     activeMarkerPos = { ...lastReadPos };
     renderMarkerOnPaper(paper, pageNum, lastReadPos.topPercent, lastReadPos.lastWord);
    }
@@ -304,20 +348,22 @@ window.StudyProgress = (() => {
   return ((sr.bottom - paperRect.top) / paperRect.height) * 100;
  }
 
- function pickClosestCandidate(cands, paperRect, preferredTopPercent) {
+ function pickClosestCandidate(cands, paperRect, preferredTopPercent, maxDeltaPct = null) {
   if (!cands.length) return null;
-  if (cands.length === 1 || typeof preferredTopPercent !== 'number' || !paperRect?.height) {
+  if (typeof preferredTopPercent !== 'number' || !paperRect?.height) {
    return cands[cands.length - 1];
   }
-  let best = cands[0], bestDist = Infinity;
+  let best = null, bestDist = Infinity;
   for (const el of cands) {
    const d = Math.abs(spanPct(el, paperRect) - preferredTopPercent);
    if (d < bestDist) { bestDist = d; best = el; }
   }
+  if (maxDeltaPct !== null && bestDist > maxDeltaPct) return null;
   return best;
  }
 
- function searchSpanInList(spans, cleanLastSnippet, cleanLastWord, textSnippet, paperRect, preferredTopPercent) {
+ // Metin aramayı hedef dikey konum bandıyla sınırla; asla sayfanın alakasız bir yerine atlama
+ function searchSpanInList(spans, cleanLastSnippet, cleanLastWord, textSnippet, paperRect, preferredTopPercent, maxDeltaPct = null) {
   if (!spans?.length) return null;
   if (cleanLastSnippet && cleanLastSnippet.length >= 4) {
    const matches = [];
@@ -329,7 +375,7 @@ window.StudyProgress = (() => {
      matches.push(spans[i]);
     }
    }
-   const picked = pickClosestCandidate(matches, paperRect, preferredTopPercent);
+   const picked = pickClosestCandidate(matches, paperRect, preferredTopPercent, maxDeltaPct);
    if (picked) return picked;
   }
   if (cleanLastWord && cleanLastWord.length >= 2) {
@@ -341,11 +387,11 @@ window.StudyProgress = (() => {
      exactMatches.push(spans[i]);
     }
    }
-   const pickedExact = pickClosestCandidate(exactMatches, paperRect, preferredTopPercent);
+   const pickedExact = pickClosestCandidate(exactMatches, paperRect, preferredTopPercent, maxDeltaPct);
    if (pickedExact) return pickedExact;
 
    const subMatches = spans.filter(el => cleanText(el.textContent).toLowerCase().includes(cleanLastWord));
-   const pickedSub = pickClosestCandidate(subMatches, paperRect, preferredTopPercent);
+   const pickedSub = pickClosestCandidate(subMatches, paperRect, preferredTopPercent, maxDeltaPct);
    if (pickedSub) return pickedSub;
   }
   if (textSnippet) {
@@ -356,11 +402,30 @@ window.StudyProgress = (() => {
      const w3 = joinSpans(spans.slice(Math.max(0, i - 2), i + 1)).toLowerCase();
      if (w3.includes(tail)) tailMatches.push(spans[i]);
     }
-    const pickedTail = pickClosestCandidate(tailMatches, paperRect, preferredTopPercent);
+    const pickedTail = pickClosestCandidate(tailMatches, paperRect, preferredTopPercent, maxDeltaPct);
     if (pickedTail) return pickedTail;
    }
   }
   return null;
+ }
+
+ // Vurgu dikdörtgeni (stroke.lastRect) geometrisinden doğrudan son satırdaki span'i bul
+ function findSpanByRect(spans, paperRect, inkW, inkH, rect) {
+  if (!spans?.length || !paperRect?.height || !rect) return null;
+  const targetBottomPx = paperRect.top + ((rect.y + rect.h) / inkH) * paperRect.height;
+  const targetRightPx = paperRect.left + ((rect.x + rect.w) / inkW) * paperRect.width;
+  let best = null, bestScore = Infinity;
+  for (const el of spans) {
+   if (!cleanText(el.textContent)) continue;
+   const sr = el.getBoundingClientRect();
+   if (!sr.height || !sr.width) continue;
+   const dy = Math.abs(sr.bottom - targetBottomPx);
+   if (dy > Math.max(24, sr.height * 1.4)) continue;
+   const dx = Math.abs(sr.right - targetRightPx);
+   const score = dy * 20 + dx;
+   if (score < bestScore) { bestScore = score; best = el; }
+  }
+  return best;
  }
 
  function clearMarkers() {
@@ -409,7 +474,14 @@ window.StudyProgress = (() => {
 
  async function showLastReadIndicator(pos, isAutoOpen = false) {
   if (!pos || !pos.page || !pdfDoc) return;
-  let pageNum = Math.max(1, Math.min(pdfPageCount || 1, parseInt(pos.page, 10) || 1));
+
+  // Eğer kayıt bir nota bağlıysa gerçek stroke koordinatını daima öncelikle kullan
+  let noteAnchor = null;
+  if (pos.noteId) {
+   const owner = (state.notes || []).find(n => n.id === pos.noteId);
+   if (owner) noteAnchor = resolveNoteAnchor(owner);
+  }
+  let pageNum = Math.max(1, Math.min(pdfPageCount || 1, parseInt(noteAnchor?.page || pos.page, 10) || 1));
 
   clearMarkers();
   clearTimeout(navTimer);
@@ -432,30 +504,38 @@ window.StudyProgress = (() => {
   }
 
   let topPercent = typeof pos.topPercent === 'number' && !isNaN(pos.topPercent) ? pos.topPercent : 20;
+  let hasExactGeom = false;
+  const inkH = layerObj?.ink?.height || 1212;
+  const inkW = layerObj?.ink?.width || 851;
+  const exactBottomPx = noteAnchor?.bottomPx ?? pos.bottomPx ?? null;
+  if (typeof exactBottomPx === 'number' && inkH > 0) {
+   topPercent = Math.max(0, Math.min(100, (exactBottomPx / inkH) * 100));
+   hasExactGeom = true;
+  }
+
   const cleanLastWord = stripPunct((pos.lastWord || '').toLowerCase());
   const cleanLastSnippet = cleanText(pos.lastSnippet || '').toLowerCase();
+  const prNow = paper.getBoundingClientRect();
 
-  let matchedSpan = searchSpanInList(spans, cleanLastSnippet, cleanLastWord, pos.textSnippet, paper.getBoundingClientRect(), topPercent);
-
-  if (!matchedSpan && pageNum < pdfPageCount && cleanLastSnippet.length >= 12) {
-   const nextLayer = await ensurePage(pageNum + 1);
-   const nextPaper = stage.querySelector(`[data-page="${pageNum + 1}"]`);
-   const nextSpans = nextLayer?.layer ? Array.from(nextLayer.layer.querySelectorAll('span')) : [];
-   const nextMatch = searchSpanInList(nextSpans, cleanLastSnippet, '', pos.textSnippet, nextPaper?.getBoundingClientRect(), 15);
-   if (nextMatch) {
-    pageNum += 1;
-    paper = nextPaper || paper;
-    layerObj = nextLayer;
-    matchedSpan = nextMatch;
-    pos.page = pageNum;
-   }
+  // Kesin geometri biliniyorsa kelime aramasını ±4% dikey bant içinde tut; yoksa genel eşleşme yap
+  let matchedSpan = searchSpanInList(
+   spans,
+   cleanLastSnippet,
+   cleanLastWord,
+   pos.textSnippet,
+   prNow,
+   topPercent,
+   hasExactGeom ? 4 : (pos.source === 'manual' ? 6 : null)
+  );
+  if (!matchedSpan && noteAnchor?.lastRect) {
+   matchedSpan = findSpanByRect(spans, prNow, inkW, inkH, noteAnchor.lastRect);
   }
 
   if (matchedSpan && paper) {
    matchedSpan.classList.add('last-read-word-highlight');
    const sr = matchedSpan.getBoundingClientRect();
    const pr = paper.getBoundingClientRect();
-   if (pr.height > 0) {
+   if (pr.height > 0 && !hasExactGeom) {
     topPercent = Math.max(0, Math.min(100, ((sr.bottom - pr.top) / pr.height) * 100));
    }
   }
@@ -464,6 +544,8 @@ window.StudyProgress = (() => {
   activeMarkerPos = {
    page: pageNum,
    topPercent,
+   bottomPx: exactBottomPx,
+   lastRect: noteAnchor?.lastRect || null,
    lastWord: pos.lastWord || '',
    lastSnippet: pos.lastSnippet || '',
    textSnippet: pos.textSnippet || '',
@@ -515,15 +597,22 @@ window.StudyProgress = (() => {
  function decoratePage(paper, number) {
   if (!activeMarkerPos || activeMarkerPos.page !== number || !paper) return;
   const layer = paper.querySelector('.textLayer');
+  const ink = paper.querySelector('.ink');
   const spans = layer ? Array.from(layer.querySelectorAll('span')) : [];
-  const matched = searchSpanInList(
+  const pr = paper.getBoundingClientRect();
+  const hasGeom = typeof activeMarkerPos.bottomPx === 'number';
+  let matched = searchSpanInList(
    spans,
    cleanText(activeMarkerPos.lastSnippet).toLowerCase(),
    stripPunct((activeMarkerPos.lastWord || '').toLowerCase()),
    activeMarkerPos.textSnippet,
-   paper.getBoundingClientRect(),
-   activeMarkerPos.topPercent
+   pr,
+   activeMarkerPos.topPercent,
+   hasGeom ? 4 : null
   );
+  if (!matched && activeMarkerPos.lastRect && ink) {
+   matched = findSpanByRect(spans, pr, ink.width || 851, ink.height || 1212, activeMarkerPos.lastRect);
+  }
   if (matched) matched.classList.add('last-read-word-highlight');
   renderMarkerOnPaper(paper, number, activeMarkerPos.topPercent, activeMarkerPos.lastWord);
  }

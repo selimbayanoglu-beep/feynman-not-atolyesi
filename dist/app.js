@@ -438,6 +438,16 @@ document.addEventListener('pointerup',e=>{
  const combined=document.createElement('canvas');combined.width=Math.max(...segments.map(s=>s.crop.width));combined.height=segments.reduce((h,s)=>h+s.crop.height+12,0)-12;const ctx=combined.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,combined.width,combined.height);let y=0;segments.forEach(s=>{ctx.drawImage(s.crop,0,y);y+=s.crop.height+12});
  const noteText=segments.reduce((acc,s)=>mergeNoteTexts(acc,s.text),'');
  const newSources=segments.map(s=>({key:s.p.key,strokeId:s.strokeId,page:s.p.page,top:s.top}));
+ const lastSeg=segments[segments.length-1];
+ const lastStroke=(state.strokes[lastSeg.p.key]||[]).find(s=>s.id===lastSeg.strokeId);
+ let exactAnchor=null;
+ if(lastStroke?.rects?.length){
+  let lastRect=lastStroke.rects[0];
+  for(const r of lastStroke.rects){
+   if((r.y+r.h)>(lastRect.y+lastRect.h)+1||(Math.abs((r.y+r.h)-(lastRect.y+lastRect.h))<=1&&(r.x+r.w)>(lastRect.x+lastRect.w)))lastRect=r;
+  }
+  exactAnchor={page:lastSeg.p.page,strokeId:lastSeg.strokeId,bottomPx:lastRect.y+lastRect.h,pageHeight:lastSeg.p.ink.height};
+ }
  const shouldAppend=(appendNextNote||e.ctrlKey)&&state.notes.length>0;
  if(shouldAppend){
   const target=state.notes[state.notes.length-1];
@@ -445,20 +455,20 @@ document.addEventListener('pointerup',e=>{
   target.sources??=[];target.sources.push(...newSources);
   target.page=mergePageLabels(target.page,segments.map(s=>s.p.page));
   setAppendMode(false,true);
-  window.StudyProgress?.recordFromSelection?.(range,noteText,target.id);
+  window.StudyProgress?.recordFromSelection?.(range,noteText,target.id,exactAnchor);
   selection.removeAllRanges();render();const nList=$('notes');if(nList)nList.scrollTop=nList.scrollHeight;
   mergeNoteImages(target.image,combined).then(img=>{target.image=img;save().catch(()=>{})}).catch(()=>{save().catch(()=>{})});
   status(`🔗 Seçim önceki nota birleştirildi (Sayfa ${target.page}).`);
  }else{
   const noteId=crypto.randomUUID();
   state.notes.push({id:noteId,sources:newSources,file:segments[0].p.file,page:segments.length===1?segments[0].p.page:segments[0].p.page+'–'+segments.at(-1).p.page,text:noteText,kind:'highlight',color:selectionColor,image:combined.toDataURL('image/png')});
-  window.StudyProgress?.recordFromSelection?.(range,noteText,noteId);
+  window.StudyProgress?.recordFromSelection?.(range,noteText,noteId,exactAnchor);
   selection.removeAllRanges();render();const nList=$('notes');if(nList)nList.scrollTop=nList.scrollHeight;save().catch(()=>{});
  }
 });
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(activeGeneration||window.Exams?.busy||pdfLoading){status('Önce devam eden işlemi bitir veya durdur.');e.target.value='';return}try{const bytes=await f.arrayBuffer();if(await openPDF(bytes,f.name))await write('pdf',{bytes,name:f.name})}catch(err){status('PDF açılamadı: '+(err.name==='InvalidPDFException'?'Dosya geçerli bir PDF değil veya bozulmuş. Mevcut çalışma korundu.':err.message))}finally{e.target.value=''}};
 let shouldCleanWrappedNotes=false,pendingVersionWrite=false;
-async function initializeVersion(){if(!window.ServerSync?.enabled)await ready;const v=await read('workspaceVersion');if(v!=='v45'){pendingVersionWrite=true;if(!['v36','v37','v38','v39','v40','v41','v42','v43','v44'].includes(v))shouldCleanWrappedNotes=true}}
+async function initializeVersion(){if(!window.ServerSync?.enabled)await ready;const v=await read('workspaceVersion');if(v!=='v46'){pendingVersionWrite=true;if(!['v36','v37','v38','v39','v40','v41','v42','v43','v44','v45'].includes(v))shouldCleanWrappedNotes=true}}
 async function saveNow(){
  const b=$('saveNow');if(!b||b.disabled)return;b.disabled=true;
  try{const focused=document.activeElement;if(focused?.matches?.('textarea,[contenteditable]')){const txt=focused.isContentEditable?focused.innerText.replace(/\n$/,''):focused.value;const card=focused.closest('.taken-note');if(!card||txt!==undefined)focused.dispatchEvent(new Event('input',{bubbles:true}))}await save()}
@@ -479,10 +489,10 @@ async function loadWorkspace(remote){
   state=nextState;state.takenNotes??=[];
   let changed=mergeLegacyTakenNotes();
   if(shouldCleanWrappedNotes){shouldCleanWrappedNotes=false;if(cleanWrappedNotes())changed=true}
-  if(pendingVersionWrite){pendingVersionWrite=false;write('workspaceVersion','v45').catch(()=>{})}
+  if(pendingVersionWrite){pendingVersionWrite=false;write('workspaceVersion','v46').catch(()=>{})}
   if(changed)save().catch(()=>{});
  }else if(pendingVersionWrite){
-  shouldCleanWrappedNotes=false;pendingVersionWrite=false;write('workspaceVersion','v45').catch(()=>{});
+  shouldCleanWrappedNotes=false;pendingVersionWrite=false;write('workspaceVersion','v46').catch(()=>{});
  }
  resetBackupAvailable=!!await read('resetBackup');render();window.StudyProgress?.refreshControls?.();
  const pdf=await read('pdf');
