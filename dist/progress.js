@@ -8,6 +8,7 @@ window.StudyProgress = (() => {
  let navigating = false;
  let navTimer = 0;
  let pauseUntil = 0;
+ const sessionStart = Date.now();
  let activeMarkerPos = null;
 
  const esc = s => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -105,6 +106,13 @@ window.StudyProgress = (() => {
    if (orphanedNote) {
     const recovered = notePosFallback(0);
     if (recovered) { savePosToState(recovered); return recovered; }
+   }
+   if (pos.source === 'scroll' && (pos.topPercent || 0) < 40) {
+    const prevNote = notePosFallback(0);
+    if (prevNote && prevNote.page === parseInt(pos.page, 10) - 1) {
+     savePosToState(prevNote);
+     return prevNote;
+    }
    }
    if (!pos.lastWord) {
     const noteMatch = notePosFallback(parseInt(pos.page, 10));
@@ -233,15 +241,14 @@ window.StudyProgress = (() => {
   const papers = [...stage.querySelectorAll('.paper')];
   if (!papers.length) return { page: 1, topPercent: 10, lastWord: '', lastSnippet: '', textSnippet: '' };
   const pr = panel.getBoundingClientRect();
-  const focalY = pr.top + Math.min(220, pr.height * 0.28);
-  let target = papers[0];
-  let best = Infinity;
+  // Ekranda en büyük alanı kaplayan sayfayı seç (sayfa sınırında hemen +1 sayfaya zıplama)
+  let target = papers[0], bestScore = -1;
   for (const p of papers) {
    const r = p.getBoundingClientRect();
-   if (r.top <= focalY && r.bottom >= focalY) { target = p; break; }
-   const d = Math.min(Math.abs(r.top - focalY), Math.abs(r.bottom - focalY));
-   if (d < best) { best = d; target = p; }
+   const overlap = Math.max(0, Math.min(r.bottom, pr.bottom) - Math.max(r.top, pr.top));
+   if (overlap > bestScore) { bestScore = overlap; target = p; }
   }
+  const focalY = pr.top + Math.min(220, pr.height * 0.28);
   const r = target.getBoundingClientRect();
   const page = Number(target.dataset.page) || 1;
   const rawRel = r.height > 0 ? ((focalY - r.top) / r.height) * 100 : 18;
@@ -299,11 +306,11 @@ window.StudyProgress = (() => {
   if (navigating || Date.now() < pauseUntil || !pdfDoc || pdfLoading) return false;
   const anchor = visibleReadingAnchor();
 
-  // Seçimle kaydedilmiş yer varsa geriye/yukarı bakarken veya aynı sayfadayken asla ezme; yalnızca ileri sayfaya geçilince güncelle
+  // Vurgu/not konumu varken geriye bakışta, aynı sayfada veya hemen bitişik +1 sayfada kaydırmayla ezme
   if (lastReadPos?.source === 'selection' && lastReadPos.lastWord) {
-   const age = Date.now() - (lastReadPos.timestamp || 0);
-   if (anchor.page <= lastReadPos.page) return false;
-   if (age < 20000 || isPageInViewport(lastReadPos.page)) return false;
+   const sessionAge = Date.now() - Math.max(lastReadPos.timestamp || 0, sessionStart);
+   if (anchor.page <= lastReadPos.page + 1) return false;
+   if (sessionAge < 30000 || isPageInViewport(lastReadPos.page)) return false;
   }
 
   const samePage = lastReadPos && lastReadPos.page === anchor.page;
@@ -484,11 +491,11 @@ window.StudyProgress = (() => {
 
   let matchedSpan = searchSpanInList(spans, cleanLastSnippet, cleanLastWord, pos.textSnippet, paper.getBoundingClientRect(), topPercent);
 
-  if (!matchedSpan && pageNum < pdfPageCount && cleanLastWord) {
+  if (!matchedSpan && pageNum < pdfPageCount && cleanLastSnippet.length >= 12) {
    const nextLayer = await ensurePage(pageNum + 1);
    const nextPaper = stage.querySelector(`[data-page="${pageNum + 1}"]`);
    const nextSpans = nextLayer?.layer ? Array.from(nextLayer.layer.querySelectorAll('span')) : [];
-   const nextMatch = searchSpanInList(nextSpans, cleanLastSnippet, cleanLastWord, pos.textSnippet, nextPaper?.getBoundingClientRect(), 15);
+   const nextMatch = searchSpanInList(nextSpans, cleanLastSnippet, '', pos.textSnippet, nextPaper?.getBoundingClientRect(), 15);
    if (nextMatch) {
     pageNum += 1;
     paper = nextPaper || paper;
