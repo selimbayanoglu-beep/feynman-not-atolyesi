@@ -78,7 +78,10 @@
   panel.scrollLeft=0;
   syncHThumb(maxX,offsetX);
   value.textContent=zoom+'%';minus.disabled=zoom<=50;plus.disabled=zoom>=300;
+  scheduleSharpen();
  }
+ let sharpTimer=0;
+ function scheduleSharpen(){if(!stage.querySelector('.paper'))return;clearTimeout(sharpTimer);sharpTimer=setTimeout(()=>window.refreshPdfSharpness?.(),180)}
  function panFromPointer(clientX){
   const maxX=Math.max(0,(stage.offsetWidth||panel.clientWidth)-panel.clientWidth);
   if(maxX<=0)return;
