@@ -72,7 +72,7 @@ async function createCard(id){
  finally{activeGeneration=false;cardController=null;generating.delete(id);render();$('localStatus').textContent=message;status(message)}
 }
 if($('checkLocal'))$('checkLocal').onclick=async()=>{const b=$('checkLocal');b.disabled=true;$('localStatus').textContent='Yerel bağlantı kontrol ediliyor…';try{await LocalCards.check();$('localStatus').textContent='Yerel model hazır · API ücreti yok.'}catch(e){$('localStatus').textContent=e.message}finally{b.disabled=false}};
-function refreshMarkControls(){$('restoreReset').hidden=!resetBackupAvailable;$('undoMarks').hidden=!(state.linkedDeletion||state.markBackup?.length);$('clearMarks').disabled=!currentFile}
+function refreshMarkControls(){$('restoreReset').hidden=!resetBackupAvailable;$('undoMarks').hidden=!(state.linkedDeletion||state.markBackup?.length);$('clearMarks').disabled=!currentFile;const ab=$('appendNoteBtn');if(ab){ab.hidden=!pdfDoc;ab.disabled=!state.notes.length;if(!state.notes.length&&appendNextNote)setAppendMode(false,true)}}
 async function deleteLinked(noteIds,keys=[],cardIds=[],takenIds=[]){
  const ids=new Set(noteIds),allKeys=new Set(keys),explicitCards=new Set(cardIds),explicitTaken=new Set(takenIds);
  const notes=state.notes.filter(n=>ids.has(n.id)),cards=state.cards.filter(c=>ids.has(c.noteId)||explicitCards.has(c.id)),taken=(state.takenNotes||[]).filter(t=>ids.has(t.noteId)||explicitTaken.has(t.id)),strokes=[];
@@ -350,7 +350,56 @@ function textPosition(x,y){
  while(lo<hi){const mid=Math.floor((lo+hi)/2);if(caret(mid)<x)lo=mid+1;else hi=mid}
  return {node,offset:lo>0&&x-caret(lo-1)<caret(lo)-x?lo-1:lo};
 }
-let dragRange=null,activePointer=null,fingerHighlight=localStorage.getItem('not-atolyesi-finger')==='1';
+let dragRange=null,activePointer=null,fingerHighlight=localStorage.getItem('not-atolyesi-finger')==='1',appendNextNote=false,ctrlSolo=false;
+function setAppendMode(on,silent=false){
+ if(on&&!state.notes.length){if(!silent)status('Önce ilk sayfadan bir bölüm seç.');return}
+ appendNextNote=Boolean(on);
+ const ab=$('appendNoteBtn');if(ab)ab.setAttribute('aria-pressed',String(appendNextNote));
+ if(!silent)status(appendNextNote?'🔗 Birleştirme açık: Alt sayfadan seçeceğiniz parça son nota eklenecek (iptal: Esc veya Ctrl).':'🔗 Birleştirme kapatıldı.');
+}
+if($('appendNoteBtn'))$('appendNoteBtn').onclick=()=>setAppendMode(!appendNextNote);
+document.addEventListener('keydown',e=>{
+ if(e.key==='Control'&&!e.repeat&&!e.metaKey&&!e.altKey&&!e.shiftKey)ctrlSolo=true;
+ else ctrlSolo=false;
+ if(e.key==='Escape'&&appendNextNote)setAppendMode(false);
+});
+document.addEventListener('keyup',e=>{
+ if(e.key==='Control'){
+  const wasSolo=ctrlSolo;ctrlSolo=false;
+  const activeEl=document.activeElement;
+  const editing=activeEl?.matches?.('input,textarea,[contenteditable],select');
+  if(wasSolo&&!selecting&&pdfDoc&&!editing)setAppendMode(!appendNextNote);
+ }
+});
+function mergeNoteTexts(a,b){
+ const prev=String(a||'').trimEnd(),next=String(b||'').trimStart();
+ if(!prev)return next;
+ if(!next)return prev;
+ const endsSentence=/[.!?…:»"')\]”’]$/.test(prev);
+ const hasHyphen=/[A-Za-zÇĞIİÖŞÜçğıöşü][-\u2010]$/.test(prev);
+ const nextLower=/^[a-zçğıöşü]/.test(next);
+ if(hasHyphen||!endsSentence||nextLower)return joinWrappedLines(prev,next);
+ return prev+'\n\n'+next;
+}
+function mergePageLabels(oldPage,pages){
+ const nums=[...String(oldPage||'').matchAll(/\d+/g)].map(m=>Number(m[0])).concat(pages);
+ if(!nums.length)return '';
+ const min=Math.min(...nums),max=Math.max(...nums);
+ return min===max?min:min+'–'+max;
+}
+function mergeNoteImages(prevUrl,nextCanvas){
+ return new Promise(resolve=>{
+  if(!prevUrl){resolve(nextCanvas.toDataURL('image/png'));return}
+  const img=new Image();
+  img.onload=()=>{
+   const c=document.createElement('canvas');c.width=Math.max(img.width,nextCanvas.width);c.height=img.height+12+nextCanvas.height;
+   const cx=c.getContext('2d');cx.fillStyle='white';cx.fillRect(0,0,c.width,c.height);cx.drawImage(img,0,0);cx.drawImage(nextCanvas,0,img.height+12);
+   resolve(c.toDataURL('image/png'));
+  };
+  img.onerror=()=>resolve(prevUrl);
+  img.src=prevUrl;
+ });
+}
 function makeRange(a,b){const r=document.createRange();r.setStart(a.node,a.offset);r.collapse(true);if(r.comparePoint(b.node,b.offset)<0){r.setStart(b.node,b.offset);r.setEnd(a.node,a.offset)}else r.setEnd(b.node,b.offset);return r}
 function extendSelection(){if(!selectionAnchor)return;const p=textPosition(pointerX,pointerY);if(!p)return;dragRange=makeRange(selectionAnchor,p);try{getSelection().setBaseAndExtent(selectionAnchor.node,selectionAnchor.offset,p.node,p.offset)}catch{}}
 // Fare: sol tuş. Kalem (Apple Pencil / Android kalem): her zaman işaretler. Parmak: yalnızca "Parmakla işaretle" açıkken; kapalıyken sayfayı kaydırır.
@@ -387,15 +436,29 @@ document.addEventListener('pointerup',e=>{
  }
  if(!segments.length)return;
  const combined=document.createElement('canvas');combined.width=Math.max(...segments.map(s=>s.crop.width));combined.height=segments.reduce((h,s)=>h+s.crop.height+12,0)-12;const ctx=combined.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,combined.width,combined.height);let y=0;segments.forEach(s=>{ctx.drawImage(s.crop,0,y);y+=s.crop.height+12});
- const noteText=segments.map(s=>s.text).join('\n\n');
- const noteId=crypto.randomUUID();
- state.notes.push({id:noteId,sources:segments.map(s=>({key:s.p.key,strokeId:s.strokeId,page:s.p.page,top:s.top})),file:segments[0].p.file,page:segments.length===1?segments[0].p.page:segments[0].p.page+'–'+segments.at(-1).p.page,text:noteText,kind:'highlight',color:selectionColor,image:combined.toDataURL('image/png')});
- window.StudyProgress?.recordFromSelection?.(range,noteText,noteId);
- selection.removeAllRanges();render();const nList=$('notes');if(nList)nList.scrollTop=nList.scrollHeight;save().catch(()=>{});
+ const noteText=segments.reduce((acc,s)=>mergeNoteTexts(acc,s.text),'');
+ const newSources=segments.map(s=>({key:s.p.key,strokeId:s.strokeId,page:s.p.page,top:s.top}));
+ const shouldAppend=(appendNextNote||e.ctrlKey)&&state.notes.length>0;
+ if(shouldAppend){
+  const target=state.notes[state.notes.length-1];
+  target.text=mergeNoteTexts(target.text,noteText);
+  target.sources??=[];target.sources.push(...newSources);
+  target.page=mergePageLabels(target.page,segments.map(s=>s.p.page));
+  setAppendMode(false,true);
+  window.StudyProgress?.recordFromSelection?.(range,noteText,target.id);
+  selection.removeAllRanges();render();const nList=$('notes');if(nList)nList.scrollTop=nList.scrollHeight;
+  mergeNoteImages(target.image,combined).then(img=>{target.image=img;save().catch(()=>{})}).catch(()=>{save().catch(()=>{})});
+  status(`🔗 Seçim önceki nota birleştirildi (Sayfa ${target.page}).`);
+ }else{
+  const noteId=crypto.randomUUID();
+  state.notes.push({id:noteId,sources:newSources,file:segments[0].p.file,page:segments.length===1?segments[0].p.page:segments[0].p.page+'–'+segments.at(-1).p.page,text:noteText,kind:'highlight',color:selectionColor,image:combined.toDataURL('image/png')});
+  window.StudyProgress?.recordFromSelection?.(range,noteText,noteId);
+  selection.removeAllRanges();render();const nList=$('notes');if(nList)nList.scrollTop=nList.scrollHeight;save().catch(()=>{});
+ }
 });
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(activeGeneration||window.Exams?.busy||pdfLoading){status('Önce devam eden işlemi bitir veya durdur.');e.target.value='';return}try{const bytes=await f.arrayBuffer();if(await openPDF(bytes,f.name))await write('pdf',{bytes,name:f.name})}catch(err){status('PDF açılamadı: '+(err.name==='InvalidPDFException'?'Dosya geçerli bir PDF değil veya bozulmuş. Mevcut çalışma korundu.':err.message))}finally{e.target.value=''}};
 let shouldCleanWrappedNotes=false,pendingVersionWrite=false;
-async function initializeVersion(){if(!window.ServerSync?.enabled)await ready;const v=await read('workspaceVersion');if(v!=='v44'){pendingVersionWrite=true;if(!['v36','v37','v38','v39','v40','v41','v42','v43'].includes(v))shouldCleanWrappedNotes=true}}
+async function initializeVersion(){if(!window.ServerSync?.enabled)await ready;const v=await read('workspaceVersion');if(v!=='v45'){pendingVersionWrite=true;if(!['v36','v37','v38','v39','v40','v41','v42','v43','v44'].includes(v))shouldCleanWrappedNotes=true}}
 async function saveNow(){
  const b=$('saveNow');if(!b||b.disabled)return;b.disabled=true;
  try{const focused=document.activeElement;if(focused?.matches?.('textarea,[contenteditable]')){const txt=focused.isContentEditable?focused.innerText.replace(/\n$/,''):focused.value;const card=focused.closest('.taken-note');if(!card||txt!==undefined)focused.dispatchEvent(new Event('input',{bubbles:true}))}await save()}
@@ -416,10 +479,10 @@ async function loadWorkspace(remote){
   state=nextState;state.takenNotes??=[];
   let changed=mergeLegacyTakenNotes();
   if(shouldCleanWrappedNotes){shouldCleanWrappedNotes=false;if(cleanWrappedNotes())changed=true}
-  if(pendingVersionWrite){pendingVersionWrite=false;write('workspaceVersion','v44').catch(()=>{})}
+  if(pendingVersionWrite){pendingVersionWrite=false;write('workspaceVersion','v45').catch(()=>{})}
   if(changed)save().catch(()=>{});
  }else if(pendingVersionWrite){
-  shouldCleanWrappedNotes=false;pendingVersionWrite=false;write('workspaceVersion','v44').catch(()=>{});
+  shouldCleanWrappedNotes=false;pendingVersionWrite=false;write('workspaceVersion','v45').catch(()=>{});
  }
  resetBackupAvailable=!!await read('resetBackup');render();window.StudyProgress?.refreshControls?.();
  const pdf=await read('pdf');
