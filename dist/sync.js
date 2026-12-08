@@ -1,3 +1,15 @@
+// Yerel ağda düz HTTP (ör. iPad'den http://192.168.x.x:3000) üzerinden de vurguların ve sınavların çalışması için UUID yedeği
+if (typeof crypto !== 'undefined' && typeof crypto.randomUUID !== 'function') {
+ crypto.randomUUID = () => {
+  const b = new Uint8Array(16);
+  if (typeof crypto.getRandomValues === 'function') crypto.getRandomValues(b);
+  else for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256);
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+ };
+}
 window.ServerSync = (() => {
  let enabled = false, revision = 0, remoteHandler = null, busySave = 0, lastBackup = null;
  const encodeBytes = (_, v) => {
