@@ -1,14 +1,12 @@
 window.StudyProgress = (() => {
  const btnGo = $('btnGoToLastRead');
+ const btnMark = $('btnMarkHere');
  const panel = $('pages');
  const stage = $('pagesStage') || panel;
 
  let lastReadPos = null;
- let scrollDebounce = 0;
  let navigating = false;
  let navTimer = 0;
- let pauseUntil = 0;
- const sessionStart = Date.now();
  let activeMarkerPos = null;
 
  const esc = s => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -18,7 +16,7 @@ window.StudyProgress = (() => {
   .trim();
  const stripPunct = w => String(w || '').replace(/^[«"'(„\[\{]+|[.,;:!?)"'»\]\}]+$/g, '').trim();
 
- // PDF.js bitişik span'ları (ör. "kullanm" + "ıştır") arasındaki yatay boşluğa göre birleştir
+ // PDF.js bitişik span'ları yatay boşluğa göre birleştir
  function joinSpans(spanList) {
   let out = '', prevRight = null, prevH = 12;
   for (const el of spanList) {
@@ -97,8 +95,12 @@ window.StudyProgress = (() => {
    } catch {}
   }
   if (pos) {
+   // Eski otomatik kaydırma ('scroll') kaydı varsa ve kitapta alınmış notlar bulunuyorsa son nottan devam et
+   if (pos.source === 'scroll') {
+    const recovered = notePosFallback(0);
+    if (recovered) { savePosToState(recovered); return recovered; }
+   }
    const pageNotes = bookNotesList(parseInt(pos.page, 10));
-   // Silinmiş veya yanlışlıkla seçilmiş kırıntı bir nota ("ıştır." gibi) kilitliyse son gerçek nota dön
    const orphanedNote = pos.source === 'selection' && (
     (pos.noteId && !(state.notes || []).some(n => n.id === pos.noteId)) ||
     (!pos.noteId && !pageNotes.length && cleanText(pos.lastSnippet || '').length < 15)
@@ -106,13 +108,6 @@ window.StudyProgress = (() => {
    if (orphanedNote) {
     const recovered = notePosFallback(0);
     if (recovered) { savePosToState(recovered); return recovered; }
-   }
-   if (pos.source === 'scroll' && (pos.topPercent || 0) < 40) {
-    const prevNote = notePosFallback(0);
-    if (prevNote && prevNote.page === parseInt(pos.page, 10) - 1) {
-     savePosToState(prevNote);
-     return prevNote;
-    }
    }
    if (!pos.lastWord) {
     const noteMatch = notePosFallback(parseInt(pos.page, 10));
@@ -124,6 +119,7 @@ window.StudyProgress = (() => {
  }
 
  function updateBtn() {
+  if (btnMark) btnMark.hidden = !pdfDoc;
   if (!btnGo) return;
   if (pdfDoc && lastReadPos?.page) {
    btnGo.hidden = false;
@@ -135,18 +131,11 @@ window.StudyProgress = (() => {
   }
  }
 
- function pauseScroll(ms = 600) {
-  pauseUntil = Math.max(pauseUntil, Date.now() + ms);
-  clearTimeout(scrollDebounce);
-  scrollDebounce = 0;
- }
-
  function recordFromSelection(range, rawText, noteId = '') {
   try {
    if (!range || !rawText || !pdfDoc) return;
    const clean = cleanText(rawText);
    const words = clean.split(/\s+/).filter(Boolean);
-   // Kazara tek parça/ek seçimleriyle ("ır.", "ıştır.") kaldığın yeri bozma
    if (!words.length || (clean.length < 10 && words.length < 2)) return;
 
    let paper = null;
@@ -228,20 +217,10 @@ window.StudyProgress = (() => {
   }
  }
 
- function isPageInViewport(pageNum) {
-  const paper = stage.querySelector(`[data-page="${pageNum}"]`);
-  if (!paper) return false;
-  const pr = panel.getBoundingClientRect();
-  const r = paper.getBoundingClientRect();
-  const overlap = Math.min(r.bottom, pr.bottom) - Math.max(r.top, pr.top);
-  return overlap > Math.min(120, r.height * 0.2);
- }
-
  function visibleReadingAnchor() {
   const papers = [...stage.querySelectorAll('.paper')];
   if (!papers.length) return { page: 1, topPercent: 10, lastWord: '', lastSnippet: '', textSnippet: '' };
   const pr = panel.getBoundingClientRect();
-  // Ekranda en büyük alanı kaplayan sayfayı seç (sayfa sınırında hemen +1 sayfaya zıplama)
   let target = papers[0], bestScore = -1;
   for (const p of papers) {
    const r = p.getBoundingClientRect();
@@ -274,7 +253,6 @@ window.StudyProgress = (() => {
     const picked = spans[bestIdx];
     const sr = picked.getBoundingClientRect();
     const snappedPct = Number(Math.max(6, Math.min(91, ((sr.bottom - r.top) / r.height) * 100)).toFixed(2));
-    // Kelime bölünmelerini önlemek için span sonunu satır/kelime sonuna kadar tamamla
     let endIdx = bestIdx;
     while (endIdx + 1 < spans.length) {
      const curR = spans[endIdx].getBoundingClientRect();
@@ -302,54 +280,23 @@ window.StudyProgress = (() => {
   return { page, topPercent: fallbackPct, lastWord: '', lastSnippet: '', textSnippet: '' };
  }
 
- function commitScrollPosition() {
-  if (navigating || Date.now() < pauseUntil || !pdfDoc || pdfLoading) return false;
+ function markCurrentSpot() {
+  if (!pdfDoc || pdfLoading) { status('Önce bir PDF aç.'); return; }
   const anchor = visibleReadingAnchor();
-
-  // Vurgu/not konumu varken geriye bakışta, aynı sayfada veya hemen bitişik +1 sayfada kaydırmayla ezme
-  if (lastReadPos?.source === 'selection' && lastReadPos.lastWord) {
-   const sessionAge = Date.now() - Math.max(lastReadPos.timestamp || 0, sessionStart);
-   if (anchor.page <= lastReadPos.page + 1) return false;
-   if (sessionAge < 30000 || isPageInViewport(lastReadPos.page)) return false;
-  }
-
-  const samePage = lastReadPos && lastReadPos.page === anchor.page;
-  if (samePage && Math.abs((lastReadPos.topPercent || 0) - anchor.topPercent) < 2.5) return false;
-
   lastReadPos = {
    page: anchor.page,
    topPercent: anchor.topPercent,
-   lastWord: anchor.lastWord || (samePage ? lastReadPos.lastWord || '' : ''),
-   lastSnippet: anchor.lastSnippet || (samePage ? lastReadPos.lastSnippet || '' : ''),
-   textSnippet: anchor.textSnippet || (samePage ? lastReadPos.textSnippet || '' : ''),
-   source: 'scroll',
+   lastWord: anchor.lastWord,
+   lastSnippet: anchor.lastSnippet,
+   textSnippet: anchor.textSnippet,
+   source: 'manual',
    timestamp: Date.now(),
   };
   savePosToState(lastReadPos);
-  return true;
+  save().catch(() => {});
+  showLastReadIndicator(lastReadPos, false);
+  status(`📌 Sayfa ${lastReadPos.page}${lastReadPos.lastWord ? ' (“' + lastReadPos.lastWord + '”)' : ''} kaldığınız yer olarak sabitlendi.`);
  }
-
- function recordFromScroll() {
-  if (navigating || Date.now() < pauseUntil || !pdfDoc || pdfLoading) {
-   if (navigating) {
-    clearTimeout(navTimer);
-    navTimer = setTimeout(() => { navigating = false; }, 350);
-   }
-   return;
-  }
-  clearTimeout(scrollDebounce);
-  scrollDebounce = setTimeout(() => {
-   if (commitScrollPosition()) save().catch(() => {});
-  }, 600);
- }
-
- function flush() {
-  clearTimeout(scrollDebounce);
-  scrollDebounce = 0;
-  return commitScrollPosition();
- }
-
- panel.addEventListener('scroll', recordFromScroll, { passive: true });
 
  function spanPct(span, paperRect) {
   if (!paperRect || !paperRect.height) return 50;
@@ -466,7 +413,6 @@ window.StudyProgress = (() => {
 
   clearMarkers();
   clearTimeout(navTimer);
-  clearTimeout(scrollDebounce);
   navigating = true;
 
   let paper = stage.querySelector(`[data-page="${pageNum}"]`);
@@ -533,7 +479,7 @@ window.StudyProgress = (() => {
   const farJump = isAutoOpen || Math.abs(panel.scrollTop - targetScroll) > panel.clientHeight * 1.5;
 
   panel.scrollTo({ top: targetScroll, behavior: farJump ? 'auto' : 'smooth' });
-  navTimer = setTimeout(() => { navigating = false; }, farJump ? 450 : 900);
+  navTimer = setTimeout(() => { navigating = false; }, 500);
 
   updateBtn();
   if (isAutoOpen) {
@@ -547,6 +493,9 @@ window.StudyProgress = (() => {
   btnGo.onclick = () => {
    if (lastReadPos?.page) showLastReadIndicator(lastReadPos, false);
   };
+ }
+ if (btnMark) {
+  btnMark.onclick = markCurrentSpot;
  }
 
  async function onOpenPDF() {
@@ -579,5 +528,16 @@ window.StudyProgress = (() => {
   renderMarkerOnPaper(paper, number, activeMarkerPos.topPercent, activeMarkerPos.lastWord);
  }
 
- return { onOpenPDF, refreshControls, recordFromSelection, onNotesRemoved, showLastReadIndicator, removeLastReadMarker, pauseScroll, flush, decoratePage };
+ return {
+  onOpenPDF,
+  refreshControls,
+  recordFromSelection,
+  onNotesRemoved,
+  markCurrentSpot,
+  showLastReadIndicator,
+  removeLastReadMarker,
+  pauseScroll: () => {},
+  flush: () => false,
+  decoratePage,
+ };
 })();
