@@ -1,5 +1,5 @@
 window.ServerSync = (() => {
- let enabled = false, revision = 0, remoteHandler = null, busySave = 0;
+ let enabled = false, revision = 0, remoteHandler = null, busySave = 0, lastBackup = null;
  const encodeBytes = (_, v) => {
   if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) {
    const a = v instanceof ArrayBuffer ? new Uint8Array(v) : new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
@@ -73,6 +73,64 @@ window.ServerSync = (() => {
   });
  }
 
+ function requireSetup() {
+  return new Promise(resolve => {
+   const gate = createLoginGate();
+   const form = gate.querySelector('form');
+   const titleSub = form.querySelector('.brand small');
+   if (titleSub) titleSub.textContent = 'Bu bilgisayar · İlk kurulum';
+   const err = form.querySelector('#loginError');
+   const btn = form.querySelector('button[type=submit]');
+   const userInput = form.querySelector('input[name=username]');
+   const passInput = form.querySelector('input[name=password]');
+   userInput.value = 'selim';
+   passInput.autocomplete = 'new-password';
+   let mirrorWrap = form.querySelector('.mirror-opt');
+   if (!mirrorWrap) {
+    mirrorWrap = document.createElement('label');
+    mirrorWrap.className = 'mirror-opt';
+    mirrorWrap.style.cssText = 'display:flex;align-items:flex-start;gap:8px;font-size:13px;margin-top:10px';
+    mirrorWrap.innerHTML = '<input type="checkbox" name="mirror" checked style="width:auto;margin-top:2px"><span>Uzak sunucu (not.159.195.255.168.nip.io) açıldığında aynı bilgilerle programı ve verileri otomatik yedekle</span>';
+    err.before(mirrorWrap);
+   }
+   btn.textContent = 'Sunucuyu Başlat ve Giriş Yap';
+   gate.hidden = false;
+   err.textContent = '';
+   passInput.focus();
+   form.onsubmit = async e => {
+    e.preventDefault();
+    btn.disabled = true;
+    err.textContent = '';
+    try {
+     const r = await fetch('/api/setup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+       username: userInput.value.trim() || 'selim',
+       password: passInput.value,
+       mirrorRemote: Boolean(form.querySelector('input[name=mirror]')?.checked),
+      }),
+     });
+     const d = await r.json().catch(() => ({}));
+     if (!r.ok) { err.textContent = d.error || 'Kurulum tamamlanamadı.'; return; }
+     if (Number.isInteger(d.revision)) revision = d.revision;
+     if (d.backup) lastBackup = d.backup;
+     passInput.value = '';
+     mirrorWrap?.remove();
+     btn.textContent = 'Giriş yap';
+     if (titleSub) titleSub.textContent = 'Sunucu girişi';
+     gate.hidden = true;
+     resolve();
+    } catch {
+     err.textContent = 'Yerel sunucuya ulaşılamadı.';
+    } finally {
+     btn.disabled = false;
+    }
+   };
+  });
+ }
+
  async function init() {
   try {
    const r = await fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' });
@@ -83,7 +141,9 @@ window.ServerSync = (() => {
    if (!d?.serverMode) return false;
    enabled = true;
    if (Number.isInteger(d.revision)) revision = d.revision;
-   if (!d.authenticated) await requireLogin();
+   if (d.backup) lastBackup = d.backup;
+   if (d.needsSetup) await requireSetup();
+   else if (!d.authenticated) await requireLogin();
    const logout = document.getElementById('logoutBtn');
    if (logout) {
     logout.hidden = false;
@@ -159,6 +219,7 @@ window.ServerSync = (() => {
     }
     const d = await r.json().catch(() => ({}));
     if (Number.isInteger(d.revision)) revision = Math.max(revision, d.revision);
+    if (d.backup) lastBackup = d.backup;
    } finally {
     busySave--;
    }
@@ -175,6 +236,7 @@ window.ServerSync = (() => {
    if (!r.ok && r.status !== 404) throw Error('Sunucu silme hatası (' + r.status + ')');
    const d = await r.json().catch(() => ({}));
    if (Number.isInteger(d.revision)) revision = Math.max(revision, d.revision);
+   if (d.backup) lastBackup = d.backup;
   } finally {
    busySave--;
   }
@@ -186,6 +248,7 @@ window.ServerSync = (() => {
   write,
   remove,
   get enabled() { return enabled; },
+  get backup() { return lastBackup; },
   onRemoteUpdate(fn) { remoteHandler = fn; },
  };
 })();

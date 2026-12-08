@@ -6,13 +6,35 @@ const fsp = fs.promises;
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
+const { createMirror } = require('./mirror');
+
+const ROOT_DIR = path.resolve(__dirname, '..');
+function loadDotEnv() {
+  const envPath = path.join(ROOT_DIR, '.env');
+  try {
+    const raw = fs.readFileSync(envPath, 'utf8');
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eq = trimmed.indexOf('=');
+      if (eq === -1) continue;
+      const k = trimmed.slice(0, eq).trim();
+      let v = trimmed.slice(eq + 1).trim();
+      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+        v = v.slice(1, -1);
+      }
+      if (k && process.env[k] === undefined) process.env[k] = v;
+    }
+  } catch {}
+}
+loadDotEnv();
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const DIST_DIR = path.resolve(__dirname, '..', 'dist');
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, '..', 'data'));
-const APP_USER = process.env.APP_USER || 'selim';
-const APP_PASSWORD = process.env.APP_PASSWORD || '';
+let APP_USER = process.env.APP_USER || 'selim';
+let APP_PASSWORD = process.env.APP_PASSWORD || '';
 const COOKIE_NAME = 'feynman_session';
 const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 30; // 30 gün
 const MAX_JSON_BYTES = 80 * 1024 * 1024; // 80 MB (gömülü görseller dahil)
@@ -48,8 +70,12 @@ function loadOrCreateSecret() {
 const SESSION_SECRET = loadOrCreateSecret();
 
 if (!APP_PASSWORD) {
-  console.error('HATA: APP_PASSWORD ortam değişkeni tanımlı değil. Sunucu başlatılmadı.');
-  process.exit(1);
+  console.log('Bilgi: APP_PASSWORD henüz ayarlanmamış; tarayıcıdan ilk kurulum bekleniyor.');
+}
+
+function isLoopbackReq(req) {
+  const ip = req.socket.remoteAddress || '';
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
 }
 
 // Basit kaba kuvvet (brute-force) koruması
@@ -176,16 +202,89 @@ const JSON_KEYS = {
   workspaceVersion: 'workspace-version.json',
 };
 
+const mirror = createMirror({
+  rootDir: ROOT_DIR,
+  dataDir: DATA_DIR,
+  jsonKeys: JSON_KEYS,
+  atomicWrite,
+});
+
 async function handleApi(req, res, url) {
   const pathname = url.pathname;
 
   if (pathname === '/api/me' && req.method === 'GET') {
+    const auth = Boolean(APP_PASSWORD) && isAuthenticated(req);
     return sendJson(res, 200, {
       serverMode: true,
-      authenticated: isAuthenticated(req),
-      user: isAuthenticated(req) ? APP_USER : null,
+      needsSetup: !APP_PASSWORD,
+      authenticated: auth,
+      user: auth ? APP_USER : null,
       revision: meta.revision,
+      backup: auth ? mirror.getStatus() : undefined,
     });
+  }
+
+  if (pathname === '/api/setup' && req.method === 'POST') {
+    if (APP_PASSWORD) {
+      return sendJson(res, 403, { error: 'Sunucu kurulumu zaten tamamlanmış.' });
+    }
+    if (!isLoopbackReq(req)) {
+      return sendJson(res, 403, { error: 'İlk kurulum yalnızca bu bilgisayardan (localhost) yapılabilir.' });
+    }
+    let body;
+    try {
+      body = JSON.parse((await readBody(req, 16 * 1024)).toString('utf8'));
+    } catch {
+      return sendJson(res, 400, { error: 'Geçersiz istek.' });
+    }
+    const username = String(body.username || '').trim() || 'selim';
+    const password = String(body.password || '');
+    if (password.length < 4) {
+      return sendJson(res, 400, { error: 'Şifre en az 4 karakter olmalıdır.' });
+    }
+    const mirrorRemote = body.mirrorRemote !== false;
+    const remoteUrl = String(body.remoteUrl || 'https://not.159.195.255.168.nip.io').trim().replace(/\/+$/, '');
+    const remoteSsh = String(body.remoteSsh || 'root@159.195.255.168').trim();
+    const lines = [
+      `APP_USER=${username}`,
+      `APP_PASSWORD=${JSON.stringify(password)}`,
+      `PORT=${PORT}`,
+      ...(mirrorRemote && remoteUrl ? [
+        `REMOTE_BACKUP_URL=${remoteUrl}`,
+        `REMOTE_BACKUP_USER=${username}`,
+        `REMOTE_BACKUP_PASSWORD=${JSON.stringify(password)}`,
+        `REMOTE_BACKUP_SSH=${remoteSsh}`,
+        `REMOTE_BACKUP_DIR=/root/feynman-not-atolyesi`,
+      ] : []),
+    ];
+    await fsp.writeFile(path.join(ROOT_DIR, '.env'), lines.join('\n') + '\n', { mode: 0o600 });
+    APP_USER = username;
+    APP_PASSWORD = password;
+    process.env.APP_USER = username;
+    process.env.APP_PASSWORD = password;
+    if (mirrorRemote && remoteUrl) {
+      process.env.REMOTE_BACKUP_URL = remoteUrl;
+      process.env.REMOTE_BACKUP_USER = username;
+      process.env.REMOTE_BACKUP_PASSWORD = password;
+      process.env.REMOTE_BACKUP_SSH = remoteSsh;
+      process.env.REMOTE_BACKUP_DIR = '/root/feynman-not-atolyesi';
+      mirror.scheduleMirror(800);
+    }
+    const token = signToken({ u: APP_USER, exp: Date.now() + SESSION_MAX_AGE_SEC * 1000 });
+    const cookieParts = [
+      `${COOKIE_NAME}=${encodeURIComponent(token)}`,
+      'Path=/',
+      'HttpOnly',
+      'SameSite=Lax',
+      `Max-Age=${SESSION_MAX_AGE_SEC}`,
+    ];
+    if (isSecureRequest(req)) cookieParts.push('Secure');
+    return sendJson(
+      res,
+      200,
+      { ok: true, user: APP_USER, revision: meta.revision, backup: mirror.getStatus() },
+      { 'Set-Cookie': cookieParts.join('; ') }
+    );
   }
 
   if (pathname === '/api/login' && req.method === 'POST') {
@@ -229,8 +328,17 @@ async function handleApi(req, res, url) {
   }
 
   // Bundan sonraki tüm /api/data/* uçları oturum gerektirir
-  if (!isAuthenticated(req)) {
+  if (!APP_PASSWORD || !isAuthenticated(req)) {
     return sendJson(res, 401, { error: 'Oturum gerekli.' });
+  }
+
+  if (pathname === '/api/backup-status' && req.method === 'GET') {
+    return sendJson(res, 200, mirror.getStatus());
+  }
+
+  if (pathname === '/api/backup-sync' && req.method === 'POST') {
+    const st = await mirror.runMirror();
+    return sendJson(res, 200, st);
   }
 
   if (pathname === '/api/data/meta' && req.method === 'GET') {
@@ -308,13 +416,15 @@ async function handleApi(req, res, url) {
       await atomicWrite(pdfBin, bytes);
       await atomicWrite(pdfMeta, JSON.stringify({ name, size: bytes.length, updatedAt: Date.now() }));
       const next = await bumpRevision();
-      return sendJson(res, 200, { ok: true, ...next });
+      mirror.queueKey('pdf').catch(() => {});
+      return sendJson(res, 200, { ok: true, ...next, backup: mirror.getStatus() });
     }
 
     if (req.method === 'DELETE') {
       await Promise.all([fsp.rm(pdfBin, { force: true }), fsp.rm(pdfMeta, { force: true })]);
       const next = await bumpRevision();
-      return sendJson(res, 200, { ok: true, ...next });
+      mirror.queueKey('pdf').catch(() => {});
+      return sendJson(res, 200, { ok: true, ...next, backup: mirror.getStatus() });
     }
   }
 
@@ -346,13 +456,15 @@ async function handleApi(req, res, url) {
       }
       await atomicWrite(filePath, buf);
       const next = await bumpRevision();
-      return sendJson(res, 200, { ok: true, ...next });
+      mirror.queueKey(match[1]).catch(() => {});
+      return sendJson(res, 200, { ok: true, ...next, backup: mirror.getStatus() });
     }
 
     if (req.method === 'DELETE') {
       await fsp.rm(filePath, { force: true });
       const next = await bumpRevision();
-      return sendJson(res, 200, { ok: true, ...next });
+      mirror.queueKey(match[1]).catch(() => {});
+      return sendJson(res, 200, { ok: true, ...next, backup: mirror.getStatus() });
     }
   }
 

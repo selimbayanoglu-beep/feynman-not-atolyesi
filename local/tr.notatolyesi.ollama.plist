@@ -11,7 +11,7 @@
 		<key>OLLAMA_NO_CLOUD</key>
 		<string>1</string>
 		<key>OLLAMA_ORIGINS</key>
-		<string>https://not.159.195.255.168.nip.io,https://feynman-not-atolyesi-selim.selimbayanoglu.chatgpt.site</string>
+		<string>http://127.0.0.1:3000,http://localhost:3000,https://not.159.195.255.168.nip.io,https://feynman-not-atolyesi-selim.selimbayanoglu.chatgpt.site</string>
 	</dict>
 	<key>KeepAlive</key>
 	<true/>

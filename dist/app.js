@@ -27,7 +27,12 @@ function save(){
  if(window.ServerSync?.enabled){ready.then(()=>new Promise(res=>{const t=db.transaction('data','readwrite');t.objectStore('data').put(state,'state');t.oncomplete=res;t.onerror=res})).catch(()=>{})}
  return write('state',state).then(()=>{
   clearTimeout(retryTimer);retryTimer=0;
-  status(where+' · '+new Date().toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'})+tail);
+  const bk=window.ServerSync?.backup;
+  let mirrorNote='';
+  if(bk?.configured){
+   mirrorNote=bk.remoteOnline===true&&!bk.pendingKeys?.length?' · Uzak sunucuya da yedeklendi.':' · Uzak sunucu kapalı (açılınca otomatik yedeklenecek).';
+  }
+  status(where+' · '+new Date().toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'})+tail+mirrorNote);
   if(--savingCount<=0){savingCount=0;if(!dirty)setSaveBadge('ok')}
  }).catch(e=>{
   dirty=true;
@@ -362,7 +367,7 @@ document.addEventListener('pointerup',e=>{
 });
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(activeGeneration||window.Exams?.busy||pdfLoading){status('Önce devam eden işlemi bitir veya durdur.');e.target.value='';return}try{const bytes=await f.arrayBuffer();if(await openPDF(bytes,f.name))await write('pdf',{bytes,name:f.name})}catch(err){status('PDF açılamadı: '+(err.name==='InvalidPDFException'?'Dosya geçerli bir PDF değil veya bozulmuş. Mevcut çalışma korundu.':err.message))}finally{e.target.value=''}};
 let shouldCleanWrappedNotes=false,pendingVersionWrite=false;
-async function initializeVersion(){if(!window.ServerSync?.enabled)await ready;const v=await read('workspaceVersion');if(v!=='v40'){pendingVersionWrite=true;if(!['v36','v37','v38','v39'].includes(v))shouldCleanWrappedNotes=true}}
+async function initializeVersion(){if(!window.ServerSync?.enabled)await ready;const v=await read('workspaceVersion');if(v!=='v41'){pendingVersionWrite=true;if(!['v36','v37','v38','v39','v40'].includes(v))shouldCleanWrappedNotes=true}}
 async function saveNow(){
  const b=$('saveNow');if(!b||b.disabled)return;b.disabled=true;
  try{const focused=document.activeElement;if(focused?.matches?.('textarea,[contenteditable]')){const txt=focused.isContentEditable?focused.innerText.replace(/\n$/,''):focused.value;const card=focused.closest('.taken-note');if(!card||txt!==undefined)focused.dispatchEvent(new Event('input',{bubbles:true}))}await save()}
@@ -383,10 +388,10 @@ async function loadWorkspace(remote){
   state=nextState;state.takenNotes??=[];
   let changed=mergeLegacyTakenNotes();
   if(shouldCleanWrappedNotes){shouldCleanWrappedNotes=false;if(cleanWrappedNotes())changed=true}
-  if(pendingVersionWrite){pendingVersionWrite=false;write('workspaceVersion','v40').catch(()=>{})}
+  if(pendingVersionWrite){pendingVersionWrite=false;write('workspaceVersion','v41').catch(()=>{})}
   if(changed)save().catch(()=>{});
  }else if(pendingVersionWrite){
-  shouldCleanWrappedNotes=false;pendingVersionWrite=false;write('workspaceVersion','v40').catch(()=>{});
+  shouldCleanWrappedNotes=false;pendingVersionWrite=false;write('workspaceVersion','v41').catch(()=>{});
  }
  resetBackupAvailable=!!await read('resetBackup');render();window.StudyProgress?.refreshControls?.();
  const pdf=await read('pdf');
