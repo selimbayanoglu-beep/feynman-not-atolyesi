@@ -240,7 +240,22 @@ function extractLines(items){
  const lines=[];
  for(const r of rows){
   const sorted=r.items.sort((a,b)=>a.x-b.x);
-  const raw=sorted.map((i,k,a)=>(k&&i.x-(a[k-1].x+a[k-1].w)>Math.max(1,i.h)*.12?' ':'')+i.text).join('');
+  let raw='';
+  for(let k=0;k<sorted.length;k++){
+   const i=sorted[k],prev=sorted[k-1];
+   let s=i.text;
+   if(k){
+    const h=Math.max(1,i.h,prev.h||0),gap=i.x-(prev.x+prev.w),thresh=h*.14;
+    const prevTrim=prev.text.replace(/\s+$/,''),nextTrim=s.replace(/^\s+/,'');
+    const canJoinWord=nextTrim&&/^\s/.test(s)&&gap<=thresh&&!/\s$/.test(prev.text)&&/[A-Za-zÇĞIİÖŞÜçğıöşü]$/.test(prevTrim)&&(/^[a-zçğıöşü]/.test(nextTrim)||(isAllCapsLine(prevTrim)&&/^[A-ZÇĞIİÖŞÜ]/.test(nextTrim)));
+    if(canJoinWord){
+     s=nextTrim;
+    }else if(gap>thresh&&!/\s$/.test(raw)&&!/^\s/.test(s)){
+     raw+=' ';
+    }
+   }
+   raw+=s;
+  }
   const text=raw.replace(/\u00AD/g,'').replace(/[ \t]+/g,' ').trim();
   if(!text)continue;
   lines.push({
@@ -544,7 +559,7 @@ document.addEventListener('pointerup',e=>{
 });
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(activeGeneration||window.Exams?.busy||pdfLoading){status('Önce devam eden işlemi bitir veya durdur.');e.target.value='';return}try{const bytes=await f.arrayBuffer();if(await openPDF(bytes,f.name))await write('pdf',{bytes,name:f.name})}catch(err){status('PDF açılamadı: '+(err.name==='InvalidPDFException'?'Dosya geçerli bir PDF değil veya bozulmuş. Mevcut çalışma korundu.':err.message))}finally{e.target.value=''}};
 let shouldCleanWrappedNotes=false,pendingVersionWrite=false;
-async function initializeVersion(){if(!window.ServerSync?.enabled)await ready;const v=await read('workspaceVersion');if(v!=='v49'){pendingVersionWrite=true;if(!['v36','v37','v38','v39','v40','v41','v42','v43','v44','v45','v46','v47','v48'].includes(v))shouldCleanWrappedNotes=true}}
+async function initializeVersion(){if(!window.ServerSync?.enabled)await ready;const v=await read('workspaceVersion');if(v!=='v50'){pendingVersionWrite=true;if(!['v36','v37','v38','v39','v40','v41','v42','v43','v44','v45','v46','v47','v48','v49'].includes(v))shouldCleanWrappedNotes=true}}
 async function saveNow(){
  const b=$('saveNow');if(!b||b.disabled)return;b.disabled=true;
  try{if(pendingChoice)commitPendingChoice('save');const focused=document.activeElement;if(focused?.matches?.('textarea,[contenteditable]')){const txt=focused.isContentEditable?focused.innerText.replace(/\n$/,''):focused.value;const card=focused.closest('.taken-note');if(!card||txt!==undefined)focused.dispatchEvent(new Event('input',{bubbles:true}))}await save()}
@@ -565,10 +580,10 @@ async function loadWorkspace(remote){
   state=nextState;state.takenNotes??=[];
   let changed=mergeLegacyTakenNotes();
   if(shouldCleanWrappedNotes){shouldCleanWrappedNotes=false;if(cleanWrappedNotes())changed=true}
-  if(pendingVersionWrite){pendingVersionWrite=false;write('workspaceVersion','v49').catch(()=>{})}
+  if(pendingVersionWrite){pendingVersionWrite=false;write('workspaceVersion','v50').catch(()=>{})}
   if(changed)save().catch(()=>{});
  }else if(pendingVersionWrite){
-  shouldCleanWrappedNotes=false;pendingVersionWrite=false;write('workspaceVersion','v49').catch(()=>{});
+  shouldCleanWrappedNotes=false;pendingVersionWrite=false;write('workspaceVersion','v50').catch(()=>{});
  }
  resetBackupAvailable=!!await read('resetBackup');render();window.StudyProgress?.refreshControls?.();
  const pdf=await read('pdf');
