@@ -51,9 +51,9 @@
  addEventListener('resize',layout);layout();
  const controls=el('div','tools pdf-zoom'),value=el('output');value.setAttribute('aria-label','PDF yakınlaştırma oranı');
  const wrap=panel.parentElement,stage=$('pagesStage')||panel,hScrub=$('pdfHScrubber'),hThumb=hScrub?.querySelector('.pdf-hthumb');
- let panRatio=0.5,hDragging=false,hDragOff=0;
+ let panRatio=0.5,hDragging=false,hDragOff=0,syncingH=false;
  function syncHThumb(maxX,offsetX){
-  const totalW=stage.offsetWidth||panel.clientWidth;
+  const totalW=panel.scrollWidth||stage.offsetWidth||panel.clientWidth;
   const hasH=maxX>2&&stage.querySelectorAll('.paper').length>0;
   wrap?.classList.toggle('has-hscroll',hasH);
   if(hScrub&&hThumb){
@@ -65,33 +65,37 @@
    }
   }
  }
+ function setPanelScrollX(offsetX){
+  syncingH=true;
+  panel.scrollLeft=offsetX;
+  requestAnimationFrame(()=>{syncingH=false});
+ }
  function applyZoom(){
   const available=Math.max(1,panel.clientWidth-12),w=Math.round(available*zoom/100);
   if(panel.clientWidth>0){
    for(const paper of stage.querySelectorAll('.paper')){paper.style.width=w+'px';paper.style.marginLeft='auto';paper.style.marginRight='auto'}
   }
-  const maxX=Math.max(0,(stage.offsetWidth||panel.clientWidth)-panel.clientWidth);
+  if(stage.style.transform)stage.style.transform='';
+  const maxX=Math.max(0,panel.scrollWidth-panel.clientWidth);
   let offsetX=0;
   if(zoom<=100||maxX<=2){panRatio=0.5;offsetX=0}
   else{offsetX=Math.round(panRatio*maxX)}
-  stage.style.transform=offsetX?`translateX(${-offsetX}px)`:'';
-  panel.scrollLeft=0;
-  syncHThumb(maxX,offsetX);
+  setPanelScrollX(offsetX);
+  syncHThumb(maxX,panel.scrollLeft);
   value.textContent=zoom+'%';minus.disabled=zoom<=50;plus.disabled=zoom>=300;
   scheduleSharpen();
  }
  let sharpTimer=0;
  function scheduleSharpen(){if(!stage.querySelector('.paper'))return;clearTimeout(sharpTimer);sharpTimer=setTimeout(()=>window.refreshPdfSharpness?.(),180)}
  function panFromPointer(clientX){
-  const maxX=Math.max(0,(stage.offsetWidth||panel.clientWidth)-panel.clientWidth);
+  const maxX=Math.max(0,panel.scrollWidth-panel.clientWidth);
   if(maxX<=0)return;
   const r=hScrub.getBoundingClientRect(),thumbW=hThumb.offsetWidth,trackW=Math.max(1,r.width-6),maxLeft=Math.max(1,trackW-thumbW);
   const x=clamp(0,maxLeft,clientX-r.left-3-hDragOff);
   panRatio=x/maxLeft;
   const offsetX=Math.round(panRatio*maxX);
-  stage.style.transform=offsetX?`translateX(${-offsetX}px)`:'';
-  panel.scrollLeft=0;
-  syncHThumb(maxX,offsetX);
+  setPanelScrollX(offsetX);
+  syncHThumb(maxX,panel.scrollLeft);
  }
  if(hScrub){
   hScrub.addEventListener('pointerdown',e=>{
@@ -107,7 +111,13 @@
   hScrub.addEventListener('pointerup',stopH);hScrub.addEventListener('pointercancel',stopH);hScrub.addEventListener('lostpointercapture',stopH);
   hScrub.addEventListener('dblclick',()=>{panRatio=0.5;applyZoom()});
  }
- panel.addEventListener('scroll',()=>{if(panel.scrollLeft!==0)panel.scrollLeft=0},{passive:true});
+ panel.addEventListener('scroll',()=>{
+  if(syncingH)return;
+  const maxX=Math.max(0,panel.scrollWidth-panel.clientWidth);
+  if(maxX<=2){panRatio=0.5;if(panel.scrollLeft!==0)panel.scrollLeft=0;return}
+  panRatio=clamp(0,1,panel.scrollLeft/maxX);
+  syncHThumb(maxX,panel.scrollLeft);
+ },{passive:true});
  // iPadOS/iOS Safari'de + / - hızlı dokunuşlarında veya iki parmak hareketinde pencere bütününün yakınlaşmasını/kaymasını engelle
  const resetViewportScroll=()=>{if(window.scrollX||window.scrollY)window.scrollTo(0,0);if(document.documentElement.scrollLeft)document.documentElement.scrollLeft=0;if(document.body.scrollLeft)document.body.scrollLeft=0};
  ['gesturestart','gesturechange','gestureend'].forEach(ev=>document.addEventListener(ev,e=>e.preventDefault(),{passive:false}));
