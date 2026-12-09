@@ -108,8 +108,15 @@
   hScrub.addEventListener('dblclick',()=>{panRatio=0.5;applyZoom()});
  }
  panel.addEventListener('scroll',()=>{if(panel.scrollLeft!==0)panel.scrollLeft=0},{passive:true});
- function change(next){const old=zoom;zoom=clamp(50,300,next);if(zoom<=100)panRatio=0.5;window.StudyProgress?.pauseScroll?.(600);const top=panel.scrollTop;applyZoom();panel.scrollTop=top*zoom/old;persist()}
- const minus=button('−',()=>change(zoom-5)),plus=button('+',()=>change(zoom+5)),fit=button('Sığdır',()=>change(100));minus.setAttribute('aria-label','PDF küçült');plus.setAttribute('aria-label','PDF büyüt');minus.title='PDF küçült (-%5)';plus.title='PDF büyüt (+%5)';controls.append(minus,value,plus,fit);document.querySelector('[aria-label="Fosforlu kalem rengi"]').after(controls);
+ // iPadOS/iOS Safari'de + / - hızlı dokunuşlarında veya iki parmak hareketinde pencere bütününün yakınlaşmasını/kaymasını engelle
+ const resetViewportScroll=()=>{if(window.scrollX||window.scrollY)window.scrollTo(0,0);if(document.documentElement.scrollLeft)document.documentElement.scrollLeft=0;if(document.body.scrollLeft)document.body.scrollLeft=0};
+ ['gesturestart','gesturechange','gestureend'].forEach(ev=>document.addEventListener(ev,e=>e.preventDefault(),{passive:false}));
+ window.addEventListener('scroll',resetViewportScroll,{passive:true});
+ function change(next){const old=zoom;zoom=clamp(50,300,next);if(zoom<=100)panRatio=0.5;window.StudyProgress?.pauseScroll?.(600);const top=panel.scrollTop;applyZoom();panel.scrollTop=top*zoom/old;resetViewportScroll();persist()}
+ const minus=button('−',()=>change(zoom-5)),plus=button('+',()=>change(zoom+5)),fit=button('Sığdır',()=>change(100));minus.setAttribute('aria-label','PDF küçült');plus.setAttribute('aria-label','PDF büyüt');minus.title='PDF küçült (-%5)';plus.title='PDF büyüt (+%5)';
+ let lastZoomTap=0;
+ controls.addEventListener('touchend',e=>{const btn=e.target?.closest?.('button'),now=Date.now();if(btn&&now-lastZoomTap<350){if(e.cancelable)e.preventDefault();btn.click()}lastZoomTap=now},{passive:false});
+ controls.append(minus,value,plus,fit);document.querySelector('[aria-label="Fosforlu kalem rengi"]').after(controls);
  let zoomRaf=0;const scheduleZoom=()=>{cancelAnimationFrame(zoomRaf);zoomRaf=requestAnimationFrame(applyZoom)};
  new ResizeObserver(scheduleZoom).observe(panel);new MutationObserver(scheduleZoom).observe(stage,{childList:true});applyZoom();
 })();
