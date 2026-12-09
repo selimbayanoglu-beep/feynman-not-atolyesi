@@ -72,7 +72,7 @@ async function createCard(id){
  finally{activeGeneration=false;cardController=null;generating.delete(id);render();$('localStatus').textContent=message;status(message)}
 }
 if($('checkLocal'))$('checkLocal').onclick=async()=>{const b=$('checkLocal');b.disabled=true;$('localStatus').textContent='Yerel bağlantı kontrol ediliyor…';try{await LocalCards.check();$('localStatus').textContent='Yerel model hazır · API ücreti yok.'}catch(e){$('localStatus').textContent=e.message}finally{b.disabled=false}};
-function refreshMarkControls(){$('restoreReset').hidden=!resetBackupAvailable;$('undoMarks').hidden=!(state.linkedDeletion||state.markBackup?.length);$('clearMarks').disabled=!currentFile;const ab=$('appendNoteBtn');if(ab){ab.hidden=!pdfDoc;ab.disabled=!state.notes.length;if(!state.notes.length&&appendNextNote)setAppendMode(false,true)}}
+function refreshMarkControls(){$('restoreReset').hidden=!resetBackupAvailable;$('undoMarks').hidden=!(state.linkedDeletion||state.markBackup?.length);$('clearMarks').disabled=!currentFile;const ab=$('appendNoteBtn');if(ab){ab.hidden=!pdfDoc;ab.disabled=!state.notes.length;if(!state.notes.length&&appendNextNote)setAppendMode(false,true)}const sa=$('selAppendLast');if(sa&&pendingChoice){const last=state.notes[state.notes.length-1];sa.hidden=!last;if(last)sa.title='Son karta ekle (Sayfa '+(last.page||'?')+')'}}
 async function deleteLinked(noteIds,keys=[],cardIds=[],takenIds=[]){
  const ids=new Set(noteIds),allKeys=new Set(keys),explicitCards=new Set(cardIds),explicitTaken=new Set(takenIds);
  const notes=state.notes.filter(n=>ids.has(n.id)),cards=state.cards.filter(c=>ids.has(c.noteId)||explicitCards.has(c.id)),taken=(state.takenNotes||[]).filter(t=>ids.has(t.noteId)||explicitTaken.has(t.id)),strokes=[];
@@ -84,7 +84,7 @@ async function deleteLinked(noteIds,keys=[],cardIds=[],takenIds=[]){
  window.StudyProgress?.onNotesRemoved?.(noteIds);
  for(const p of pageLayers.values())p.redraw();getSelection().removeAllRanges();render();await save();status(`${notes.length} not, ${taken.length} 03 Notlarım, ${cards.length} kart ve bağlı PDF işaretleri silindi. “Geri al” ile geri getirebilirsin.`);
 }
-$('clearMarks').onclick=async()=>{if(!currentFile)return;const file=pdfName;const ids=state.notes.filter(n=>n.sources?.length?n.sources.some(r=>r.key.startsWith(currentFile+':')):n.file===file).map(n=>n.id);const takenIds=(state.takenNotes||[]).filter(t=>ids.includes(t.noteId)||t.file===file).map(t=>t.id);await deleteLinked(ids,Object.keys(state.strokes).filter(k=>k.startsWith(currentFile+':')),[],takenIds)};
+$('clearMarks').onclick=async()=>{if(!currentFile)return;discardPendingChoice();const file=pdfName;const ids=state.notes.filter(n=>n.sources?.length?n.sources.some(r=>r.key.startsWith(currentFile+':')):n.file===file).map(n=>n.id);const takenIds=(state.takenNotes||[]).filter(t=>ids.includes(t.noteId)||t.file===file).map(t=>t.id);await deleteLinked(ids,Object.keys(state.strokes).filter(k=>k.startsWith(currentFile+':')),[],takenIds)};
 $('undoMarks').onclick=async()=>{
  const b=state.linkedDeletion;state.takenNotes??=[];
  if(b){for(const n of b.notes)if(!state.notes.some(x=>x.id===n.id))state.notes.push(n);for(const t of b.taken||[])if(!state.takenNotes.some(x=>x.id===t.id))state.takenNotes.push(t);for(const c of b.cards)if(!state.cards.some(x=>x.id===c.id))state.cards.push(c)}
@@ -196,6 +196,7 @@ function releasePage(number){
  const paper=p.canvas.parentElement;pageResizeObserver.unobserve(paper);p.canvas.width=p.ink.width=0;paper.replaceChildren(el('div','pdf-page-number','PDF sayfa '+number));pageLayers.delete(number);
 }
 async function openPDF(bytes,name){
+ commitPendingChoice('save');
  const version=++loadVersion;selecting=false;cancelAnimationFrame(scrollFrame);pdfLoading=true;status('PDF açılıyor…');
  try{
  const doc=await pdfjsLib.getDocument({data:bytes.slice(0)}).promise;if(version!==loadVersion){await doc.destroy();return false}
@@ -352,7 +353,86 @@ function textPosition(x,y){
  while(lo<hi){const mid=Math.floor((lo+hi)/2);if(caret(mid)<x)lo=mid+1;else hi=mid}
  return {node,offset:lo>0&&x-caret(lo-1)<caret(lo)-x?lo-1:lo};
 }
-let dragRange=null,activePointer=null,fingerHighlight=localStorage.getItem('not-atolyesi-finger')==='1',appendNextNote=false,ctrlSolo=false;
+let dragRange=null,activePointer=null,fingerHighlight=localStorage.getItem('not-atolyesi-finger')==='1',appendNextNote=false,ctrlSolo=false,pendingChoice=null;
+function hideSelectionChoice(){const box=$('selectionChoice');if(box)box.hidden=true}
+function positionSelectionChoice(){
+ const box=$('selectionChoice');if(!box||box.hidden||!pendingChoice)return;
+ const wrap=$('pages')?.parentElement;if(!wrap)return;
+ const wr=wrap.getBoundingClientRect();
+ let ax=wr.left+wr.width/2,ay=wr.bottom-70;
+ const lp=pageLayers.get(pendingChoice.lastPage),rect=pendingChoice.lastRect;
+ if(lp?.ink&&rect){
+  const ir=lp.ink.getBoundingClientRect(),sx=ir.width/lp.ink.width,sy=ir.height/lp.ink.height;
+  ax=ir.left+(rect.x+rect.w/2)*sx;
+  ay=ir.top+(rect.y+rect.h)*sy+10;
+ }else{
+  const paper=$('pages')?.querySelector?.('[data-page="'+pendingChoice.lastPage+'"]');
+  if(paper){const pr=paper.getBoundingClientRect();ax=pr.left+pr.width/2;ay=Math.max(wr.top+16,Math.min(wr.bottom-70,pr.bottom-40))}
+ }
+ const bw=box.offsetWidth||240,bh=box.offsetHeight||46;
+ const maxL=Math.max(8,wr.width-bw-38),maxT=Math.max(8,wr.height-bh-(wrap.classList.contains('has-hscroll')?38:10));
+ const left=Math.round((ax-wr.left)-bw/2);
+ let top=Math.round(ay-wr.top);
+ if(top>maxT&&lp?.ink&&rect){
+  const ir=lp.ink.getBoundingClientRect(),sy=ir.height/lp.ink.height;
+  const above=Math.round((ir.top+rect.y*sy)-wr.top-bh-10);
+  if(above>=8)top=above;
+ }
+ box.style.left=Math.max(8,Math.min(maxL,left))+'px';
+ box.style.top=Math.max(8,Math.min(maxT,top))+'px';
+}
+function showSelectionChoice(item){
+ pendingChoice=item;
+ const box=$('selectionChoice'),appendBtn=$('selAppendLast');
+ if(!box)return commitPendingChoice('save');
+ if(appendBtn){
+  const last=state.notes[state.notes.length-1];
+  appendBtn.hidden=!last;
+  if(last)appendBtn.title=`Son karta ekle (Sayfa ${last.page||'?'})`;
+ }
+ box.hidden=false;
+ requestAnimationFrame(positionSelectionChoice);
+ status(state.notes.length?'Seçim hazır: “Kaydet” veya “Karta ekle” seçin.':'Seçim hazır: “Kaydet”e dokunun.');
+}
+function discardPendingChoice(){
+ if(!pendingChoice)return;
+ const item=pendingChoice;pendingChoice=null;hideSelectionChoice();
+ for(const src of item.newSources){
+  if(Array.isArray(state.strokes[src.key])){
+   state.strokes[src.key]=state.strokes[src.key].filter(s=>s.id!==src.strokeId);
+   if(!state.strokes[src.key].length)delete state.strokes[src.key];
+  }
+ }
+ for(const p of pageLayers.values())p.redraw();
+ status('Seçim iptal edildi.');
+}
+function commitPendingChoice(mode='save'){
+ if(!pendingChoice)return;
+ const item=pendingChoice;pendingChoice=null;hideSelectionChoice();
+ const shouldAppend=(mode==='append')&&state.notes.length>0;
+ if(shouldAppend){
+  const target=state.notes[state.notes.length-1];
+  target.text=mergeNoteTexts(target.text,item.noteText);
+  target.sources??=[];target.sources.push(...item.newSources);
+  target.page=mergePageLabels(target.page,item.pages);
+  setAppendMode(false,true);
+  window.StudyProgress?.recordFromSelection?.(null,item.noteText,target.id,item.exactAnchor);
+  render();const nList=$('notes');if(nList)nList.scrollTop=nList.scrollHeight;
+  mergeNoteImages(target.image,item.combined).then(img=>{target.image=img;save().catch(()=>{})}).catch(()=>{save().catch(()=>{})});
+  status(`🔗 Seçim son karta eklendi (Sayfa ${target.page}).`);
+ }else{
+  const noteId=crypto.randomUUID();
+  state.notes.push({id:noteId,sources:item.newSources,file:item.file,page:item.pages.length===1?item.pages[0]:item.pages[0]+'–'+item.pages.at(-1),text:item.noteText,kind:'highlight',color:item.color,image:item.combined.toDataURL('image/png')});
+  window.StudyProgress?.recordFromSelection?.(null,item.noteText,noteId,item.exactAnchor);
+  render();const nList=$('notes');if(nList)nList.scrollTop=nList.scrollHeight;save().catch(()=>{});
+  status(`✓ Yeni kart kaydedildi (Sayfa ${state.notes.at(-1).page}).`);
+ }
+}
+if($('selSaveNew'))$('selSaveNew').onclick=()=>commitPendingChoice('save');
+if($('selAppendLast'))$('selAppendLast').onclick=()=>commitPendingChoice('append');
+if($('selCancel'))$('selCancel').onclick=()=>discardPendingChoice();
+$('pages')?.addEventListener('scroll',positionSelectionChoice,{passive:true});
+addEventListener('resize',positionSelectionChoice);
 function setAppendMode(on,silent=false){
  if(on&&!state.notes.length){if(!silent)status('Önce ilk sayfadan bir bölüm seç.');return}
  appendNextNote=Boolean(on);
@@ -361,9 +441,14 @@ function setAppendMode(on,silent=false){
 }
 if($('appendNoteBtn'))$('appendNoteBtn').onclick=()=>setAppendMode(!appendNextNote);
 document.addEventListener('keydown',e=>{
+ const editing=document.activeElement?.matches?.('input,textarea,[contenteditable],select');
  if(e.key==='Control'&&!e.repeat&&!e.metaKey&&!e.altKey&&!e.shiftKey)ctrlSolo=true;
  else ctrlSolo=false;
- if(e.key==='Escape'&&appendNextNote)setAppendMode(false);
+ if(e.key==='Escape'){
+  if(pendingChoice){e.preventDefault();discardPendingChoice();return}
+  if(appendNextNote)setAppendMode(false);
+ }
+ if(e.key==='Enter'&&pendingChoice&&!editing){e.preventDefault();commitPendingChoice('save')}
 });
 document.addEventListener('keyup',e=>{
  if(e.key==='Control'){
@@ -410,7 +495,7 @@ function applyFingerMode(){document.body.classList.toggle('finger-highlight',fin
 if($('fingerMode')){$('fingerMode').hidden=!matchMedia('(any-pointer:coarse)').matches;$('fingerMode').onclick=()=>{fingerHighlight=!fingerHighlight;try{localStorage.setItem('not-atolyesi-finger',fingerHighlight?'1':'0')}catch{}applyFingerMode();status(fingerHighlight?'Parmakla sürükleyince metin işaretlenir. Kaydırmak için kapat veya sayfa kenarından kaydır.':'Parmak sayfayı kaydırır. Kalemle her zaman işaretleyebilirsin.')}}applyFingerMode();
 function autoScroll(){if(!selecting)return;const panel=$('pages'),r=panel.getBoundingClientRect(),margin=32;let speed=0;if(pointerY>r.bottom-margin)speed=Math.min(16,(pointerY-r.bottom+margin)*.4);else if(pointerY<r.top+margin)speed=-Math.min(16,(r.top+margin-pointerY)*.4);if(speed){panel.scrollTop+=speed;extendSelection()}scrollFrame=requestAnimationFrame(autoScroll)}
 function cancelSelecting(){if(!selecting)return;selecting=false;activePointer=null;dragRange=null;cancelAnimationFrame(scrollFrame);getSelection().removeAllRanges()}
-$('pages').addEventListener('pointerdown',e=>{if(selecting||!e.isPrimary||!canHighlight(e)||!e.target.closest('.textLayer'))return;selectionAnchor=textPosition(e.clientX,e.clientY);if(!selectionAnchor)return;e.preventDefault();selecting=true;activePointer=e.pointerId;dragRange=null;selectionColor=highlightColor;pointerY=e.clientY;pointerX=e.clientX;extendSelection();scrollFrame=requestAnimationFrame(autoScroll)});
+$('pages').addEventListener('pointerdown',e=>{if(selecting||!e.isPrimary||!canHighlight(e)||!e.target.closest('.textLayer'))return;selectionAnchor=textPosition(e.clientX,e.clientY);if(!selectionAnchor)return;if(pendingChoice)commitPendingChoice('save');e.preventDefault();selecting=true;activePointer=e.pointerId;dragRange=null;selectionColor=highlightColor;pointerY=e.clientY;pointerX=e.clientX;extendSelection();scrollFrame=requestAnimationFrame(autoScroll)});
 // Dokunmatik ekranda işaretleme sürerken tarayıcının kaydırmasını, büyüteç ve seçim menüsünü engelle (pointerdown, touchstart'tan önce gelir).
 $('pages').addEventListener('mousedown',e=>{if(selecting)e.preventDefault()});
 for(const type of ['touchstart','touchmove'])$('pages').addEventListener(type,e=>{if(selecting)e.preventDefault()},{passive:false});
@@ -442,38 +527,27 @@ document.addEventListener('pointerup',e=>{
  const newSources=segments.map(s=>({key:s.p.key,strokeId:s.strokeId,page:s.p.page,top:s.top}));
  const lastSeg=segments[segments.length-1];
  const lastStroke=(state.strokes[lastSeg.p.key]||[]).find(s=>s.id===lastSeg.strokeId);
- let exactAnchor=null;
+ let exactAnchor=null,lastRect=null;
  if(lastStroke?.rects?.length){
-  let lastRect=lastStroke.rects[0];
+  lastRect=lastStroke.rects[0];
   for(const r of lastStroke.rects){
    if((r.y+r.h)>(lastRect.y+lastRect.h)+1||(Math.abs((r.y+r.h)-(lastRect.y+lastRect.h))<=1&&(r.x+r.w)>(lastRect.x+lastRect.w)))lastRect=r;
   }
   exactAnchor={page:lastSeg.p.page,strokeId:lastSeg.strokeId,bottomPx:lastRect.y+lastRect.h,pageHeight:lastSeg.p.ink.height};
  }
+ selection.removeAllRanges();
+ const pending={segments,combined,noteText,newSources,exactAnchor,lastPage:lastSeg.p.page,lastRect,pages:segments.map(s=>s.p.page),file:segments[0].p.file,color:selectionColor};
+ pendingChoice=pending;
  const shouldAppend=(appendNextNote||e.ctrlKey)&&state.notes.length>0;
- if(shouldAppend){
-  const target=state.notes[state.notes.length-1];
-  target.text=mergeNoteTexts(target.text,noteText);
-  target.sources??=[];target.sources.push(...newSources);
-  target.page=mergePageLabels(target.page,segments.map(s=>s.p.page));
-  setAppendMode(false,true);
-  window.StudyProgress?.recordFromSelection?.(range,noteText,target.id,exactAnchor);
-  selection.removeAllRanges();render();const nList=$('notes');if(nList)nList.scrollTop=nList.scrollHeight;
-  mergeNoteImages(target.image,combined).then(img=>{target.image=img;save().catch(()=>{})}).catch(()=>{save().catch(()=>{})});
-  status(`🔗 Seçim önceki nota birleştirildi (Sayfa ${target.page}).`);
- }else{
-  const noteId=crypto.randomUUID();
-  state.notes.push({id:noteId,sources:newSources,file:segments[0].p.file,page:segments.length===1?segments[0].p.page:segments[0].p.page+'–'+segments.at(-1).p.page,text:noteText,kind:'highlight',color:selectionColor,image:combined.toDataURL('image/png')});
-  window.StudyProgress?.recordFromSelection?.(range,noteText,noteId,exactAnchor);
-  selection.removeAllRanges();render();const nList=$('notes');if(nList)nList.scrollTop=nList.scrollHeight;save().catch(()=>{});
- }
+ if(shouldAppend){commitPendingChoice('append')}
+ else{showSelectionChoice(pending)}
 });
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(activeGeneration||window.Exams?.busy||pdfLoading){status('Önce devam eden işlemi bitir veya durdur.');e.target.value='';return}try{const bytes=await f.arrayBuffer();if(await openPDF(bytes,f.name))await write('pdf',{bytes,name:f.name})}catch(err){status('PDF açılamadı: '+(err.name==='InvalidPDFException'?'Dosya geçerli bir PDF değil veya bozulmuş. Mevcut çalışma korundu.':err.message))}finally{e.target.value=''}};
 let shouldCleanWrappedNotes=false,pendingVersionWrite=false;
-async function initializeVersion(){if(!window.ServerSync?.enabled)await ready;const v=await read('workspaceVersion');if(v!=='v48'){pendingVersionWrite=true;if(!['v36','v37','v38','v39','v40','v41','v42','v43','v44','v45','v46','v47'].includes(v))shouldCleanWrappedNotes=true}}
+async function initializeVersion(){if(!window.ServerSync?.enabled)await ready;const v=await read('workspaceVersion');if(v!=='v49'){pendingVersionWrite=true;if(!['v36','v37','v38','v39','v40','v41','v42','v43','v44','v45','v46','v47','v48'].includes(v))shouldCleanWrappedNotes=true}}
 async function saveNow(){
  const b=$('saveNow');if(!b||b.disabled)return;b.disabled=true;
- try{const focused=document.activeElement;if(focused?.matches?.('textarea,[contenteditable]')){const txt=focused.isContentEditable?focused.innerText.replace(/\n$/,''):focused.value;const card=focused.closest('.taken-note');if(!card||txt!==undefined)focused.dispatchEvent(new Event('input',{bubbles:true}))}await save()}
+ try{if(pendingChoice)commitPendingChoice('save');const focused=document.activeElement;if(focused?.matches?.('textarea,[contenteditable]')){const txt=focused.isContentEditable?focused.innerText.replace(/\n$/,''):focused.value;const card=focused.closest('.taken-note');if(!card||txt!==undefined)focused.dispatchEvent(new Event('input',{bubbles:true}))}await save()}
  catch{}finally{b.disabled=false}
 }
 if($('saveNow'))$('saveNow').onclick=saveNow;
@@ -491,10 +565,10 @@ async function loadWorkspace(remote){
   state=nextState;state.takenNotes??=[];
   let changed=mergeLegacyTakenNotes();
   if(shouldCleanWrappedNotes){shouldCleanWrappedNotes=false;if(cleanWrappedNotes())changed=true}
-  if(pendingVersionWrite){pendingVersionWrite=false;write('workspaceVersion','v48').catch(()=>{})}
+  if(pendingVersionWrite){pendingVersionWrite=false;write('workspaceVersion','v49').catch(()=>{})}
   if(changed)save().catch(()=>{});
  }else if(pendingVersionWrite){
-  shouldCleanWrappedNotes=false;pendingVersionWrite=false;write('workspaceVersion','v48').catch(()=>{});
+  shouldCleanWrappedNotes=false;pendingVersionWrite=false;write('workspaceVersion','v49').catch(()=>{});
  }
  resetBackupAvailable=!!await read('resetBackup');render();window.StudyProgress?.refreshControls?.();
  const pdf=await read('pdf');
@@ -504,7 +578,7 @@ async function loadWorkspace(remote){
 }
 (async()=>{try{
  const onServer=await window.ServerSync?.init?.();
- if(onServer){window.ServerSync.onRemoteUpdate(async()=>{if(activeGeneration||window.Exams?.busy||pdfLoading||selecting)return;if(document.activeElement?.matches?.('textarea,[contenteditable]'))return;await loadWorkspace(true)})}
+ if(onServer){window.ServerSync.onRemoteUpdate(async()=>{if(activeGeneration||window.Exams?.busy||pdfLoading||selecting||pendingChoice)return;if(document.activeElement?.matches?.('textarea,[contenteditable]'))return;await loadWorkspace(true)})}
  await initializeVersion();await loadWorkspace(false);
  if(onServer&&!pdfDoc)status('Sunucu bağlantısı hazır · Tüm cihazlarda otomatik eşitlenir.');
 }catch(e){render();status('Kayıtlı veriler açılamadı: '+e.message)}})();
